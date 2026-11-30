@@ -213,6 +213,9 @@ fn a_silent_command_is_still_found_as_the_foreground_process() {
             rest: 0,
         });
     };
+    // 等 shell 画好提示符再发命令：shell 还没起来时发去的命令与回车落在启动之前，命令就
+    // 执行不了（慢的机器上更明显）。
+    c.until(|c, _| !c.text().is_empty());
     send(&mut c, b"sleep 0.1; cat");
     // 等过查询间隔（300 ms）：回车的回显发帧时立即查询，这时 shell 还没有启动命令。
     thread::sleep(Duration::from_millis(500));
@@ -233,6 +236,9 @@ fn a_silent_command_after_a_chain_is_still_found() {
             rest: 0,
         });
     };
+    // 等 shell 画好提示符再发命令：shell 还没起来时发去的命令与回车落在启动之前，命令就
+    // 执行不了（慢的机器上更明显）。
+    c.until(|c, _| !c.text().is_empty());
     send(&mut c, b"sleep 0.2; sleep 0.2; cat");
     thread::sleep(Duration::from_millis(500));
     send(&mut c, b"\n");

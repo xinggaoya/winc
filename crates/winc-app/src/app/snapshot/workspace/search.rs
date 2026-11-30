@@ -1180,11 +1180,20 @@ fn long_result_files_unfold_under_the_mouse() {
     );
     let row = hover(&mut app, long);
     let overflow = app.panels.global.overflow.unwrap();
-    let spill = overflow.spill.unwrap();
-    assert_eq!((overflow.index, spill.x), (long, results.right()));
     let (_, dismiss) = overflow.actions;
-    // 按钮跟着全名挪到卡片右边缘之外。
-    assert!(dismiss.right() > results.right());
+    // 按钮跟着全名挪到全名之后：全名伸出卡片时按钮也伸到卡片右边缘之外；全名在卡片里
+    // 写得下时（字体窄的平台），按钮让开全名即可，仍留在卡片里。
+    //
+    // 名字有多宽取决于平台的字体，因此两种结果都算对。
+    match overflow.spill {
+        Some(spill) => {
+            assert_eq!((overflow.index, spill.x), (long, results.right()));
+            assert!(dismiss.right() > results.right());
+        }
+        None => {
+            assert!(dismiss.right() <= results.right());
+        }
+    }
     assert_eq!(app.result_actions(long), overflow.actions);
 
     // 这一行右端的滚动条属于这一行；伸出的那一段同样是这一行，按钮仍然响应。
@@ -1220,7 +1229,8 @@ fn long_result_files_unfold_under_the_mouse() {
     assert_eq!(app.pointer.hover, Hover::Splitter);
 
     // 鼠标移到伸出部分之外的编辑区：收起。
-    app.on_mouse_move(spill.right() + 20.0, y);
+    let outside = overflow.spill.map_or(results.right(), |s| s.right()) + 20.0;
+    app.on_mouse_move(outside, y);
     paint(&mut app);
     assert!(!matches!(app.pointer.hover, Hover::Result(_)));
     assert_eq!(app.panels.global.overflow, None);

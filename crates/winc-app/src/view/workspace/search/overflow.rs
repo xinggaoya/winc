@@ -138,9 +138,16 @@ pub(in crate::view) fn result_overflow(app: &App, frame: &mut Frame<'_>) -> Opti
     let window = app.layout.window.right() - 8.0;
     let shift = (end + 8.0 - first.x).min(window - dismiss.right()).max(0.0);
     let actions = moved_back((replace, dismiss), -shift);
-    let right = actions.1.right() + 4.0;
-    let spill = (right > area.right())
-        .then(|| Rect::new(area.right(), row.y + 1.0, right - area.right(), row.h - 2.0));
+    // 溢出区只包含伸到卡片之外的那一段：全名在卡片里写得下、只需让开按钮时没有溢出。
+    let right = actions.1.right();
+    let spill = (right > area.right()).then(|| {
+        Rect::new(
+            area.right(),
+            row.y + 1.0,
+            right + 4.0 - area.right(),
+            row.h - 2.0,
+        )
+    });
     Some(ResultOverflow {
         index,
         spill,
@@ -154,7 +161,7 @@ pub(in crate::view) fn result_overflow(app: &App, frame: &mut Frame<'_>) -> Opti
 pub(in crate::view) fn draw_result_overflow(app: &App, frame: &mut Frame<'_>) {
     let Some(ResultOverflow {
         index,
-        spill: Some(spill),
+        spill,
         actions,
     }) = app.panels.global.overflow
     else {
@@ -170,13 +177,16 @@ pub(in crate::view) fn draw_result_overflow(app: &App, frame: &mut Frame<'_>) {
     let row = app.result_row_rect(index);
     let area = app.panel_parts().results;
     let (replace, dismiss) = moved_back(actions, actions_lag(app, frame, f));
-    let right = (dismiss.right() + 4.0).min(spill.right());
-    if right <= spill.x {
+    let first = replace.unwrap_or(dismiss);
+    // 伸到卡片之外的那一段才画到卡片外；全名留在卡片里时，底色只盖住卡片里的滚动条。
+    let limit = spill.map_or(area.right(), |s| s.right());
+    let right = (dismiss.right() + 4.0).min(limit);
+    let left = (area.right() - SCROLLBAR_HIT).min(first.x);
+    if right <= left {
         return;
     }
     // 这一行绘制在最上层：底色从滚动条的可点击范围开始，滚动条只被这一行的高度挡住。
-    let left = area.right() - SCROLLBAR_HIT;
-    let band = Rect::new(left, spill.y, right - left, spill.h);
+    let band = Rect::new(left, row.y + 1.0, right - left, row.h - 2.0);
     let radii = [0.0, RADIUS_ROW, RADIUS_ROW, 0.0];
     let rows = app.panels.global.rows();
     let selected = app.panels.global.selected_row().map(|i| rows[i]) == Some(ResultRow::File(f));
@@ -187,7 +197,6 @@ pub(in crate::view) fn draw_result_overflow(app: &App, frame: &mut Frame<'_>) {
         frame.rect_corners(band, radii, color, band);
     }
     let clip = Rect::new(band.x, row.y, band.w, row.h);
-    let first = replace.unwrap_or(dismiss);
     let text_clip = Rect::new(clip.x, clip.y, (first.x - 4.0 - clip.x).max(0.0), clip.h);
     let x = row.x + PANEL_TEXT + tree::shift(app, ResultRow::File(f));
     draw_text(app, frame, (x, row), &text, text_clip);
