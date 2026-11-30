@@ -20,12 +20,17 @@ impl App {
             Setting::VimRelativeNumber => self.config.vim_relative_number == Some(true),
             Setting::VimYankHighlight => self.config.vim_yank_highlight != Some(0),
             Setting::WordWrap => self.config.word_wrap == Some(true),
+            Setting::AlignColumns => self.config.align_columns != Some(false),
             Setting::WholeLines => self.config.whole_lines == Some(true),
             Setting::Minimap => self.config.minimap == Some(true),
+            Setting::UnsavedChanges => self.marks_unsaved_changes(),
+            Setting::RenderLineEndings => self.config.render_line_endings == Some(true),
+            Setting::CursorBlinking => self.config.cursor_blinking != Some(false),
+            Setting::EditorLigatures => self.config.editor_font_ligatures == Some(true),
             Setting::Outline => self.config.outline != Some(false),
             // 多工作区模式（本仓库）：同一个窗口里同时打开多个项目。
             Setting::MultiWorkspace => self.config.multi_workspace != Some(false),
-            Setting::LineNumbers => self.config.line_numbers != Some(false),
+            Setting::LineNumbers => self.line_numbers_shown(),
             Setting::DiffInline => self.config.diff_inline == Some(true),
             Setting::DiffCollapse => self.config.diff_collapse_unchanged != Some(false),
             Setting::StatusBar => self.config.status_bar != Some(false),
@@ -34,9 +39,11 @@ impl App {
             Setting::Animations => self.animations_on(),
             Setting::SmoothScrolling => self.smooth_scrolling(),
             Setting::CompactFolders => self.config.compact_folders != Some(false),
+            Setting::AutoReveal => self.auto_reveal(),
             Setting::PreviewOnClick => self.config.preview_on_click == Some(true),
             Setting::RemoteImages => self.config.markdown_remote_images != Some(false),
             Setting::MarkdownLineNumbers => self.config.markdown_line_numbers != Some(false),
+            Setting::MarkdownDrag => self.config.markdown_drag == Some(true),
             Setting::MarkdownShortcuts => self.config.markdown_shortcuts != Some(false),
             Setting::MarkdownFocus => self.config.markdown_focus == Some(true),
             Setting::MarkdownTypewriter => self.config.markdown_typewriter == Some(true),
@@ -48,16 +55,26 @@ impl App {
             Setting::GitModule => self.git_enabled(),
             Setting::GitConfirmPush => self.config.git_confirm_push != Some(false),
             Setting::GitRememberCredentials => self.config.git_remember_credentials != Some(false),
+            Setting::GitTrustAllRepositories => {
+                self.config.git_trust_all_repositories == Some(true)
+            }
             Setting::SystemProxy => self.config.system_proxy != Some(false),
             Setting::GitInlineBlame => self.config.git_inline_blame != Some(false),
+            Setting::GitCommitHistory => self.config.git_commit_history == Some(true),
+            Setting::GitLineCounts => self.config.git_line_counts != Some(false),
             Setting::GitAutoFetch => self.config.git_auto_fetch == Some(true),
+            Setting::GitGenerateCommitMessage => {
+                self.config.git_generate_commit_message == Some(true)
+            }
             Setting::GitTree => !self.git.commit.flat(),
             Setting::GitStagingArea => self.config.git_staging_area == Some(true),
             Setting::GitCombinedDiff => self.config.git_combined_diff == Some(true),
             Setting::TerminalModule => self.terminal_enabled(),
             Setting::RemoteModule => self.remote_enabled(),
+            Setting::RemoteRememberPasswords => self.config.remote_remember_passwords == Some(true),
             Setting::ExplorerMenu => self.settings.integration.menu,
             Setting::FileAssociations => self.settings.integration.types,
+            Setting::TerminalCursorBlinking => self.terminal_cursor_blinks(),
             Setting::TerminalCopyOnSelect => self.config.terminal_copy_on_select == Some(true),
             Setting::TerminalConfirmClose => self.config.terminal_confirm_close != Some(false),
             Setting::TerminalPrompt => self.config.terminal_prompt != Some(false),
@@ -103,8 +120,17 @@ impl App {
             // 关闭记为 0 毫秒，打开恢复默认的时长。
             Setting::VimYankHighlight => self.config.vim_yank_highlight = (!on).then_some(0),
             Setting::WordWrap => self.config.word_wrap = Some(on),
+            Setting::AlignColumns => {
+                self.config.align_columns = Some(on);
+                self.editor.set_align_columns(on);
+                self.relayout();
+            }
             Setting::WholeLines => self.config.whole_lines = Some(on),
             Setting::Minimap => self.config.minimap = Some(on),
+            Setting::UnsavedChanges => self.config.mark_unsaved_changes = Some(on),
+            Setting::RenderLineEndings => self.config.render_line_endings = Some(on),
+            Setting::CursorBlinking => self.config.cursor_blinking = Some(on),
+            Setting::EditorLigatures => self.config.editor_font_ligatures = Some(on),
             Setting::Outline => self.config.outline = Some(on),
             // 多工作区模式（本仓库）：同一个窗口里同时打开多个项目。
             Setting::MultiWorkspace => self.config.multi_workspace = Some(on),
@@ -117,9 +143,19 @@ impl App {
             Setting::Animations => self.config.ui_animations = Some(on),
             Setting::SmoothScrolling => self.config.smooth_scrolling = Some(on),
             Setting::CompactFolders => self.config.compact_folders = Some(on),
+            Setting::AutoReveal => self.config.tree_auto_reveal = Some(on),
             Setting::PreviewOnClick => self.config.preview_on_click = Some(on),
             Setting::RemoteImages => self.config.markdown_remote_images = Some(on),
             Setting::MarkdownLineNumbers => self.config.markdown_line_numbers = Some(on),
+            Setting::MarkdownDrag => {
+                self.config.markdown_drag = Some(on);
+                if !on {
+                    self.cancel_markdown_block_drag();
+                    self.preview.markdown.drag.hover = None;
+                }
+                self.refresh_pointer_hover();
+                self.relayout();
+            }
             Setting::MarkdownShortcuts => self.config.markdown_shortcuts = Some(on),
             Setting::MarkdownFocus => self.config.markdown_focus = Some(on),
             Setting::MarkdownTypewriter => self.config.markdown_typewriter = Some(on),
@@ -134,6 +170,7 @@ impl App {
                     crate::app::git::question::forget_credentials();
                 }
             }
+            Setting::GitTrustAllRepositories => self.config.git_trust_all_repositories = Some(on),
             Setting::GitTree if on == self.git.commit.flat() => self.toggle_commit_layout(),
             Setting::GitTree => {}
             Setting::SystemProxy => {
@@ -143,9 +180,18 @@ impl App {
             Setting::GitStagingArea => self.config.git_staging_area = Some(on),
             Setting::GitCombinedDiff => self.config.git_combined_diff = Some(on),
             Setting::GitInlineBlame => self.config.git_inline_blame = Some(on),
+            Setting::GitCommitHistory => self.config.git_commit_history = Some(on),
+            Setting::GitLineCounts => self.config.git_line_counts = Some(on),
             Setting::GitAutoFetch => self.config.git_auto_fetch = Some(on),
+            Setting::GitGenerateCommitMessage => self.config.git_generate_commit_message = Some(on),
             Setting::TerminalModule => self.config.terminal_enabled = Some(on),
             Setting::RemoteModule => self.config.remote_enabled = Some(on),
+            Setting::RemoteRememberPasswords => {
+                self.config.remote_remember_passwords = Some(on);
+                if !on {
+                    crate::app::remote::passwords::forget_all();
+                }
+            }
             Setting::ExplorerMenu => {
                 crate::shell_integration::show_menu(on);
                 self.settings.integration = crate::shell_integration::read();
@@ -154,6 +200,7 @@ impl App {
                 crate::shell_integration::list_types(on);
                 self.settings.integration = crate::shell_integration::read();
             }
+            Setting::TerminalCursorBlinking => self.config.terminal_cursor_blinking = Some(on),
             Setting::TerminalCopyOnSelect => self.config.terminal_copy_on_select = Some(on),
             Setting::TerminalConfirmClose => self.config.terminal_confirm_close = Some(on),
             Setting::TerminalPrompt => self.config.terminal_prompt = Some(on),
@@ -195,6 +242,9 @@ impl App {
         if setting == Setting::GitCombinedDiff {
             self.apply_combined_view();
         }
+        if setting == Setting::GitLineCounts {
+            self.apply_git_line_counts();
+        }
         // 关闭预览标签时，现有的预览标签成为普通标签。
         if setting == Setting::PreviewOnClick && !on {
             self.preview_tab = None;
@@ -211,6 +261,9 @@ impl App {
         }
         if setting == Setting::GitModule {
             self.git_folder_changed();
+        }
+        if setting == Setting::GitTrustAllRepositories {
+            self.git_trust_all_changed();
         }
         if setting == Setting::RemoteModule && !on {
             self.stop_remote();

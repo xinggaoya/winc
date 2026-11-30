@@ -9,12 +9,13 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use cpui_render::Rect;
 use winc_core::text::line_slice;
 use winc_editor::{
-    Document, LineMatch, ProjectSearch, Query, ReplacePreview, replace_in_document, replace_in_file,
+    LineMatch, ProjectSearch, Query, ReplacePreview, replace_in_document, replace_in_file,
+    untitled_id,
 };
 use winc_i18n::t;
-use winc_render::Rect;
 
 use super::*;
 use crate::app::animation::Presence;
@@ -26,6 +27,7 @@ mod tally;
 
 pub(crate) use tally::ReplaceTally;
 
+mod open;
 mod tree;
 
 pub(crate) use tree::{ResultLayout, ResultTree};
@@ -116,6 +118,8 @@ pub struct GlobalSearch {
     pub regex: bool,
     /// 是否也搜索被忽略的文件。
     pub include_ignored: bool,
+    /// 是否只在打开的文件（包括未命名的文档）中搜索，见 `App::open_search_documents`。
+    pub open_only: bool,
     /// 查找、替换输入框的文字折成的行数。
     pub field_lines: (usize, usize),
     /// 输入框高度的过渡：开始时查找、替换输入框的高度和时钟；不在过渡时为 `None`。
@@ -474,11 +478,12 @@ impl App {
         // 切回文件树时，在搜索中打开过的文件已在树中展开并选中，滚动文件树使其可见。
         if view == Panel::Files {
             self.clamp_tree_scroll();
-            self.reveal_active();
+            self.auto_reveal_active();
         }
         // 其他位置的状态只在提交视图里看得见，看不见的时候没有读。
         if view == Panel::Commit {
             self.git_read_summaries();
+            self.git_count_lines();
         }
 
         self.request_redraw();
@@ -629,7 +634,13 @@ impl App {
         };
 
         (self.panels.global.engine).set_extra_folders(self.extra_folders());
-        self.panels.global.engine.start(&root, &query, dirty, wake);
+        if self.panels.global.open_only {
+            let (files, untitled) = self.open_search_documents();
+            let engine = &mut self.panels.global.engine;
+            engine.start_in_open(&root, &query, files, untitled, wake);
+        } else {
+            self.panels.global.engine.start(&root, &query, dirty, wake);
+        }
         self.panels.global.scroll = 0.0;
         self.panels.global.selected = None;
         self.panels.global.rebuild_rows();
@@ -735,6 +746,7 @@ impl App {
         let g = &mut self.panels.global;
 
         match button {
+            _ if self.editor.workspace.is_none() => return,
             PanelButton::Tool(PanelTool::Refresh) => self.run_global_search(),
             PanelButton::Tool(PanelTool::Clear) => {
                 g.engine.clear();
@@ -771,6 +783,10 @@ impl App {
             }
             PanelButton::Ignored => {
                 g.include_ignored = !g.include_ignored;
+                self.global_changed(true);
+            }
+            PanelButton::OpenOnly => {
+                g.open_only = !g.open_only;
                 self.global_changed(true);
             }
             PanelButton::Details => {
@@ -835,7 +851,7 @@ impl App {
         let files: Vec<_> = touched
             .into_iter()
             .map(|path| {
-                let rope = self.dirty_rope(&path);
+                let rope = self.result_rope(&path);
                 (path, rope)
             })
             .collect();
@@ -912,7 +928,9 @@ impl App {
                 app.select(start + cols.start.min(len), end);
             }
         };
-        if keep {
+        if untitled_id(&path).is_some() {
+            self.open_untitled_result(&path, then);
+        } else if keep {
             self.open_path_then(&path, then);
         } else {
             self.preview_path_then(&path, then);
@@ -1159,6 +1177,7 @@ impl App {
             MenuCommand::CopyPath | MenuCommand::CopyRelativePath => {
                 self.copy_path(&path, command == MenuCommand::CopyRelativePath);
             }
+            MenuCommand::CopyFileName => self.copy_file_names(&[path]),
             MenuCommand::RevealInTree => {
                 self.show_files();
                 self.reveal_path(&path);
@@ -1189,13 +1208,13 @@ impl App {
 
     /// 返回文件 `path` 第 `line` 行（从 0 起）的文字，不带行尾；见 [`Self::copy_result_line`]。
     fn line_text(&self, path: &Path, line: usize) -> Option<String> {
-        let docs = &self.editor.documents;
-        if let Some(doc) = docs
-            .iter()
-            .find(|d| d.path.as_deref() == Some(path) && !d.is_pending())
-        {
+        if let Some(doc) = self.result_document(path) {
             let rope = doc.text().rope()?;
             return (line < rope.len_lines()).then(|| line_slice(rope, line).to_string());
+        }
+        // 未命名文档的键不是路径，不读磁盘。
+        if untitled_id(path).is_some() {
+            return None;
         }
         let bytes = winc_backend::fs::read(path).ok()?;
         let (text, _) = winc_editor::encoding::decode_unknown(&bytes);

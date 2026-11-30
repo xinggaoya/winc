@@ -200,7 +200,7 @@ fn the_workspace_bar_is_drawn_without_panels() {
     assert_eq!(app.layout.left_count, 0, "左栏没有面板");
 
     let chip = app.workspace_bar.chips[0].clone();
-    let image = app.frame.renderer.as_ref().unwrap().image().unwrap();
+    let image = app.frame.renderer.as_ref().unwrap().snapshot().unwrap();
     let scale = image.width as f32 / app.layout.window.w;
     let x = ((chip.rect.x + 2.0) * scale) as usize;
     let y = ((chip.rect.y + chip.rect.h / 2.0) * scale) as usize;

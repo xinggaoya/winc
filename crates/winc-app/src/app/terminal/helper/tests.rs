@@ -1,5 +1,6 @@
 //! 辅助进程交互的测试：接上假的辅助进程、读回发出去的消息。
 
+use super::start::{remote_launch, windows_launch};
 use super::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -323,4 +324,37 @@ fn the_default_shell_stays_on_this_machine() {
     assert!(default_shell_applies(br"C:\code\project", true));
     assert!(default_shell_applies(distro, false));
     assert!(default_shell_applies(b"", true));
+}
+
+#[test]
+fn a_windows_host_gets_a_command_its_login_shell_understands() {
+    use winc_backend::remote::Shell;
+
+    let target = winc_backend::Target::new("me@winbox").unwrap();
+    let at =
+        winc_backend::locate(&winc_backend::virtual_path(&target, b"/C:/Users/me/My App")).unwrap();
+    let command = |login, shell| {
+        let launch = windows_launch(&at, login, shell);
+        assert_eq!(launch.program.as_deref(), Some(&b"ssh"[..]));
+        String::from_utf8(launch.args.last().unwrap().clone()).unwrap()
+    };
+    // 没有选定 shell 时启动登录 shell 本身。
+    assert_eq!(
+        command(Shell::Cmd, None),
+        r#"cd /d "C:\Users\me\My App" && cmd.exe"#
+    );
+    assert_eq!(
+        command(Shell::PowerShell, None),
+        r"Set-Location -LiteralPath 'C:\Users\me\My App'; & 'powershell.exe' '-NoLogo'"
+    );
+    // 含空格的程序路径：cmd 中加双引号，PowerShell 中加单引号并经调用运算符启动。
+    let bash = Some(r#""C:\Program Files\Git\bin\bash.exe" --login -i"#);
+    assert_eq!(
+        command(Shell::Cmd, bash),
+        r#"cd /d "C:\Users\me\My App" && "C:\Program Files\Git\bin\bash.exe" --login -i"#
+    );
+    assert_eq!(
+        command(Shell::PowerShell, bash),
+        r"Set-Location -LiteralPath 'C:\Users\me\My App'; & 'C:\Program Files\Git\bin\bash.exe' '--login' '-i'"
+    );
 }

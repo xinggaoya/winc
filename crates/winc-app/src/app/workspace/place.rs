@@ -133,12 +133,13 @@ impl App {
         let mut widths = Vec::with_capacity(count);
         for label in &labels {
             let name = renderer
-                .measure(FontKind::Ui, font, &label.name)
+                .font_system()
+                .measure(Font::ui(font), &label.name)
                 .min(CHIP_NAME_MAX);
             let host = match &label.host {
                 Some(host) => {
                     let (_, width) = chip_host_text(host.short(), small, &mut |s, size| {
-                        renderer.measure(FontKind::Ui, size, s)
+                        renderer.font_system().measure(Font::ui(size), s)
                     });
                     width + CHIP_HOST_GAP
                 }
@@ -185,7 +186,7 @@ impl App {
                 room,
                 font,
                 small,
-                &mut |s, size| renderer.measure(FontKind::Ui, size, s),
+                &mut |s, size| renderer.font_system().measure(Font::ui(size), s),
             );
             bar.chips.push(WorkspaceChip {
                 rect,

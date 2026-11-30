@@ -246,7 +246,7 @@ fn the_workspace_tabs_are_in_the_left_column() {
 
 /// 读取窗口坐标 (`x`, `y`) 处的像素颜色（RGB 三元组）。
 fn pixel(app: &App, (x, y): (f32, f32)) -> (u8, u8, u8) {
-    let image = app.frame.renderer.as_ref().unwrap().image().unwrap();
+    let image = app.frame.renderer.as_ref().unwrap().snapshot().unwrap();
     let at = (y * SCALE) as usize * image.width as usize + (x * SCALE) as usize;
     let px = image.pixels[at];
     (
@@ -391,9 +391,10 @@ fn a_closed_workspace_can_be_restored_from_the_notice() {
     assert_eq!(root(&app), winc_config::files::canonicalize(&c).unwrap());
 
     // 提示条上有「撤销」，点它重新打开那个项目。
-    let action = app.notice.action.clone().expect("提示条上有撤销");
+    let notice = app.notices.top().expect("提示条上有提示");
+    let action = notice.action.clone().expect("提示条上有撤销");
     assert!(matches!(action, NoticeAction::UndoCloseWorkspace { .. }));
-    app.run_notice_action();
+    app.run_notice_action(notice.id);
     paint(&mut app);
     assert_eq!(app.workspaces.slots.len(), 3);
     assert_eq!(app.workspaces.active, 1, "重新打开的是刚关掉的那个");

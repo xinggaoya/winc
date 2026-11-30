@@ -5,8 +5,8 @@
 
 use std::f32::consts::FRAC_PI_2;
 
+use cpui_render::{Frame, Rect};
 use winc_i18n::t;
-use winc_render::{Frame, Rect};
 
 use super::*;
 use crate::app::{Focus, ResultRow};
@@ -38,7 +38,7 @@ pub(in crate::view) fn draw_search_dialog(app: &mut App, frame: &mut Frame<'_>) 
     }
 
     // 卡片底色：浮层用浮层的底色，不透出下方的编辑区。
-    draw_card(frame, app.palette, card, RADIUS_BAR, app.palette.popup_bg);
+    draw_card(frame, &app.palette, card, RADIUS_BAR, app.palette.popup_bg);
 
     app.sync_result_rows();
     // 查找、替换输入框随内容长高：先按框的宽度折好行（宽度和高度无关），框的高度按行数定，
@@ -88,7 +88,7 @@ pub(in crate::view) fn draw_search_dialog(app: &mut App, frame: &mut Frame<'_>) 
 ///
 /// 工具按钮与上游的搜索面板一致：重新搜索、清除结果、在对话框中打开、切换列表/树形、全部折叠。
 fn draw_panel_header(app: &App, frame: &mut Frame<'_>, parts: &PanelParts) {
-    let p = app.palette;
+    let p = &*app.palette;
     let header = parts.header;
     // 标题只写「搜索」两个字：前面不再画放大镜，免得看着像一个禁用的输入框。
     ui_text(
@@ -148,7 +148,7 @@ fn draw_panel_inputs(
     [query, replace, include, exclude]: &mut [TextField; 4],
     (query_wrap, replace_wrap): (AreaWrap, AreaWrap),
 ) -> Option<Rect> {
-    let p = app.palette;
+    let p = &*app.palette;
     let g = &app.panels.global;
     let panel = app.panel_rect();
     let hovered = |button| app.pointer.hover == Hover::Panel(button);
@@ -213,6 +213,7 @@ fn draw_panel_inputs(
     let button = parts.details;
     let active = g.details_open
         || g.include_ignored
+        || g.open_only
         || !g.include.text().is_empty()
         || !g.exclude.text().is_empty();
     draw_button(
@@ -295,11 +296,12 @@ fn draw_panel_inputs(
                     draw_field_box(app, frame, rect, focused, error);
                     let title_x = rect.x - 8.0 + PANEL_LEFT;
                     let end = ui_text_small(frame, app, title_x, rect, title, p.text_muted, rect);
-                    // 「排除」的右端让给「也搜索被忽略的文件」开关。
+                    // 两个输入框的右端各让给一个开关：「仅在打开的文件中搜索」「也搜索被忽略的
+                    // 文件」。
                     let right = if focus == Focus::GlobalExclude {
                         parts.ignored_toggle.x - 2.0
                     } else {
-                        rect.right() - 6.0
+                        parts.open_toggle.x - 2.0
                     };
                     let area = Rect::new(end + 8.0, rect.y, (right - end - 8.0).max(0.0), rect.h);
                     let c = draw_bar_field(app, frame, area, field, placeholder, focused);
@@ -310,6 +312,11 @@ fn draw_panel_inputs(
                 draw_button(frame, p, button, panel, hovered(PanelButton::Ignored), on);
                 let color = if on { p.accent } else { p.text_muted };
                 icons::ignored_files(frame, center(button), color, panel);
+                let button = parts.open_toggle;
+                let on = g.open_only;
+                draw_button(frame, p, button, panel, hovered(PanelButton::OpenOnly), on);
+                let color = if on { p.accent } else { p.text_muted };
+                icons::open_files(frame, center(button), color, panel);
                 caret
             })
         });
@@ -334,7 +341,7 @@ fn draw_summary(app: &App, frame: &mut Frame<'_>, parts: &PanelParts) {
     if parts.summary.h <= 0.0 {
         return;
     }
-    let p = app.palette;
+    let p = &*app.palette;
     let g = &app.panels.global;
     let engine = &g.engine;
     let row = parts.summary;
@@ -400,10 +407,10 @@ fn draw_results(app: &mut App, frame: &mut Frame<'_>, parts: &PanelParts) {
             frame,
             (area, area),
             t!("workspace-search-no-results"),
-            Some(if app.panels.global.include_ignored {
-                t!("workspace-search-no-results-hint")
-            } else {
-                t!("workspace-search-no-results-hint-ignored")
+            Some(match &app.panels.global {
+                g if g.open_only => t!("workspace-search-no-results-hint-open"),
+                g if g.include_ignored => t!("workspace-search-no-results-hint"),
+                _ => t!("workspace-search-no-results-hint-ignored"),
             }),
         );
         return;
@@ -425,7 +432,7 @@ fn draw_results(app: &mut App, frame: &mut Frame<'_>, parts: &PanelParts) {
         .map(|m| m.line + 1)
         .max()
         .unwrap_or(1);
-    let digit = frame.measure(FontKind::Ui, app.fonts.ui_small, "0");
+    let digit = frame.measure(Font::ui(app.fonts.ui_small), "0");
     let cx = ResultContext {
         area,
         selected: app
@@ -501,7 +508,7 @@ fn draw_result_row(
     kind: ResultRow,
     row: Rect,
 ) {
-    let p = app.palette;
+    let p = &*app.palette;
     let area = cx.area;
     let is_selected = cx.selected == Some(kind);
     let hovered = index.is_some_and(
@@ -511,7 +518,7 @@ fn draw_result_row(
 
     let background = row_color(p, is_selected, cx.focused, hovered);
     if let Some(color) = background {
-        frame.rect_clipped(pill, color, RADIUS_ROW, area);
+        frame.rect_clipped(pill, RADIUS_ROW, color, area);
     }
 
     // 写全名的那一行：按钮跟在全名之后，随名字展开滑出；名字在按钮之前截断，不用遮盖。
@@ -549,7 +556,7 @@ fn draw_result_row(
             let solid = over(p.popup_bg, background);
             let cover = Rect::new(left, pill.y, pill.right() - left, pill.h);
             let r = RADIUS_ROW;
-            frame.rect_corners(cover, solid, [0.0, r, r, 0.0], area);
+            frame.rect_corners(cover, [0.0, r, r, 0.0], solid, area);
             fade(
                 frame,
                 Rect::new(left - COVER_FADE, pill.y, COVER_FADE, pill.h),
@@ -603,7 +610,7 @@ fn draw_file_row(
     f: usize,
     (end, moved): (&RowEnd, Option<(Option<Rect>, Rect)>),
 ) {
-    let p = app.palette;
+    let p = &*app.palette;
     let file = &app.panels.global.engine.results[f];
     let collapsed = app.panels.global.collapsed.contains(&file.path);
     let cy = icon_center_y(app, row, app.fonts.ui);
@@ -665,7 +672,7 @@ fn draw_match_row(
     end: &RowEnd,
     replacing: bool,
 ) {
-    let p = app.palette;
+    let p = &*app.palette;
     let found = &app.panels.global.engine.results[f].matches[m];
     // 右端的行号（不用打开就知道在哪一行）在定宽的一栏里右对齐，末位和文件行匹配数的末位
     // 对齐；文本让出整栏，行号几位都不影响文本。
@@ -673,7 +680,7 @@ fn draw_match_row(
     if !end.covered {
         let number = (found.line + 1).to_string();
         let size = app.fonts.ui_small;
-        let x = numbers_right - frame.measure(FontKind::Ui, size, &number);
+        let x = numbers_right - frame.measure(Font::ui(size), &number);
         caps_label(frame, app, size, (x, end.slot), &number, p.text_muted, clip);
     }
     let right = numbers_right - end.numbers - end.pad;
@@ -696,12 +703,12 @@ fn draw_match_row(
 
     // 匹配位置离行首太远、整段放不下时，匹配之前的文本从左侧截去并换成「…」，使匹配的文本完整露出。
     let room = right - x0;
-    let before_w = frame.measure(FontKind::Ui, app.fonts.ui, before);
-    let matched_w = frame.measure(FontKind::Ui, app.fonts.ui, matched);
+    let before_w = frame.measure(Font::ui(app.fonts.ui), before);
+    let matched_w = frame.measure(Font::ui(app.fonts.ui), matched);
     // 展开替换时，替换后的文本也要露出来，因此计入宽度。
     let replaced_w = replaced
         .as_deref()
-        .map_or(0.0, |r| frame.measure(FontKind::Ui, app.fonts.ui, r) + 3.0);
+        .map_or(0.0, |r| frame.measure(Font::ui(app.fonts.ui), r) + 3.0);
     let overflow = before_w + matched_w + replaced_w + 8.0 - room;
     let mut x = x0;
     let mut before = before;
@@ -718,7 +725,7 @@ fn draw_match_row(
                 break;
             }
 
-            dropped += frame.measure(FontKind::Ui, app.fonts.ui, c.encode_utf8(&mut [0; 4]));
+            dropped += frame.measure(Font::ui(app.fonts.ui), c.encode_utf8(&mut [0; 4]));
 
             if i + c.len_utf8() == before.len() {
                 before = "";
@@ -735,16 +742,16 @@ fn draw_match_row(
     } else {
         p.search_match
     };
-    frame.rect_clipped(mark, mark_color, 3.0, clip);
+    frame.rect_clipped(mark, 3.0, mark_color, clip);
     let end = ui_text(frame, app, x, row, matched, p.text, clip);
 
     if let Some(new) = &replaced {
         // 被替换的文本划一道删除线，其后是替换后的文本，底色为绿色调。
         let strike = Rect::new(x, row.y + row.h / 2.0, end - x, 1.0);
-        frame.rect_clipped(strike, p.text_muted, 0.0, clip);
-        let new_w = frame.measure(FontKind::Ui, app.fonts.ui, new);
+        frame.rect_clipped(strike, 0.0, p.text_muted, clip);
+        let new_w = frame.measure(Font::ui(app.fonts.ui), new);
         let added = Rect::new(end + 1.0, row.y + 5.0, new_w + 2.0, row.h - 10.0);
-        frame.rect_clipped(added, p.syntax_string.alpha(0.20), 3.0, clip);
+        frame.rect_clipped(added, 3.0, p.syntax_string.alpha(0.20), clip);
         x = ui_text(frame, app, end + 2.0, row, new, p.text, clip) + 1.0;
     } else {
         x = end;

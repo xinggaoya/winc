@@ -3,8 +3,8 @@
 //! 页面分三组：「左栏」「右栏」和「隐藏的面板」。每组里逐行列出面板，行首是拖动把手，
 //! 行尾是几个按钮（上移、下移、移到另一栏、隐藏）。最后一行是右栏的宽度。
 
+use cpui_render::Rect;
 use winc_config::Panel;
-use winc_render::Rect;
 
 use super::*;
 use crate::layout::Column;

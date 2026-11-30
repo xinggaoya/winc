@@ -28,6 +28,8 @@ notes live in [upstream Releases](https://github.com/DEEIX-AI/Winc/releases) and
 
 ### 改动 / Changed
 
+- 许可随上游改为 GPL-3.0-or-later（此前为 Apache-2.0）：上游本轮换成 CPUI 渲染后改了许可，本
+  仓库沿用同一许可，`LICENSE`、`NOTICE` 与两份 README 的许可段落一并更新。
 - 全局搜索改为浮在编辑区上方的弹窗：查找条件、替换、包含与排除、结果树都在一张卡片里，交互与
   IDEA 的「在文件中查找」一致；弹窗打开时侧栏不再显示、也不再为搜索面板预留位置。
 - 「在文件中查找」默认仍用全局搜索弹窗：设置「搜索显示模式」里的「全局搜索弹窗」就是它，
@@ -46,7 +48,7 @@ notes live in [upstream Releases](https://github.com/DEEIX-AI/Winc/releases) and
 - 自动更新改用 GitHub 的发布：版本号取自仓库的发布订阅源，附件从发布里下载，用发布里的
   `SHA256SUMS` 核对；构建时可用 `WINC_UPDATE_REPOSITORY` 改仓库，appcast 通道仍在，取不到发布时
   退回它。
-- 本仓库自行发布：推送 tag 即触发四个平台的构建，产物与发布说明（由 Git 日志生成）一起发到
+- 本仓库自行发布：推送 tag 即触发五个平台产物的构建，产物与发布说明（由 Git 日志生成）一起发到
   GitHub 的 Release。
 - Windows 安装包安装后会在桌面创建 Winc 快捷方式，卸载时一并移除；MSI 的快捷方式在公共桌面上。
 
@@ -81,7 +83,7 @@ notes live in [upstream Releases](https://github.com/DEEIX-AI/Winc/releases) and
 | --- | --- |
 | 上游 | <https://github.com/DEEIX-AI/Winc>（分支 `dev`） |
 | 本仓库 | <https://github.com/xinggaoya/winc>（分支 `main`） |
-| 本次改动所基于的上游提交 | `1f98201c`（`chore: bump up to v0.1.970`） |
+| 本次改动所基于的上游提交 | `df6455ec`（`ci: use a classic token to change draft state`） |
 
 本仓库保留了上游的完整历史，同步方式与冲突处理见 [UPSTREAM.md](./UPSTREAM.md)。
 
@@ -114,3 +116,32 @@ notes live in [upstream Releases](https://github.com/DEEIX-AI/Winc/releases) and
 - `76f375d5` macOS 上可以设置最后一个窗口关掉时也退出。
 - `a3f52508` `dc054937` `e295f77d` 文件可以恢复到最后打开的位置、在文件树里直接跑脚本、
   保存未命名文件时提示扩展名。
+
+本轮同步（`1f98201c` → `df6455ec`）另带进以下上游改动：
+
+- `d970d730` 渲染改用 CPUI 0.1（`cpui-render`、`cpui-icons`），上游的许可随之由 Apache-2.0 改为
+  GPL-3.0-or-later；本仓库沿用同一许可，见 `LICENSE` 与 `NOTICE`。
+- `f547b9ad` 提交视图里新增 Git 面板与提交历史。
+- `ce058d51` 用可配置的模型生成提交信息；`ff1a21b5` 新增模型超时设置并细化 AI 设置页。
+- `426b4a91` 侧栏里可以只搜索打开的文件与未命名文档。
+- `7c3782c7` 装订线标出未保存的改动；`dde75968` 提交面板显示行数。
+- `eedd72f5` 悬停显示提交详情，能在标签里打开该提交的改动。
+- `880f0582` 文件标签按 Git 状态着色；`2897f799` 提交视图里能对任意仓库的改动动手。
+- `8dfda0dc` 设置可以导出成文件、再导入回来。
+- `462faee9` 在外观设置里新建、编辑用户主题；`b2e74e64` 改主题文件后不用重启。
+- `74a30eb5` `d1da0dca` 文件树、标签与命令面板里可以复制文件名。
+- `7b9977fd` `3f0cdf9e` 按键提示与输入法的按键不再被吞掉。
+- `9fad2207` 支持通过 SSH 连接 Windows 主机。
+- `01c1919f` 记住远端主机的 SSH 登录密码。
+- `98710198` 斜杠命令支持数字与中文的快捷写法。
+- `cf7760d1` 预览与文件树里的图片可以复制到剪贴板。
+- `a26606c4` `726c8424` 选中的文字可以经 Linux 主选择区共享，并暴露给 macOS 的辅助功能。
+- `2bc42438` 按设置在指定列后画标尺；`572fbb9f` 在编辑器里标出行尾。
+- `05f4fad2` 分栏预览的 CSV 表格与文本联动，可选中单元格。
+- `d67fd053` 起的编译型 DFA 词法分析器：多种语言的高亮更快。
+- `73e25bd7` Markdown 预览支持拖动排序；`7ffad979` 查找栏能匹配零宽的正则。
+- `ff1a21b5` `e14fc401` 新增「信任所有仓库」的设置与「再次询问信任」的提示。
+- `e6609c07` `49e36722` `0f3d1dd2` 终端光标的样式、闪烁可以单独设置。
+- `8e68c6e1` 编辑器区域里也能放终端标签；`6fd6ac08` 标签栏的加号可以新建终端。
+- `05f4fad2` `f5a60dfd` CSV、TSV 按原样显示并限制对齐后的列宽。
+- `b13a3284` 编辑器里绘制字体连字；`7cab8650` 编辑器字重可以与界面分开设置。

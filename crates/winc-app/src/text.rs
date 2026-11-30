@@ -1,7 +1,7 @@
 //! 文本的测量与截短：按字素截断，emoji 不会被切开。
 //!
-//! 截短要按实际宽度来：绘制时量的是 [`winc_render::Frame`]，界面排布时量的是
-//! [`winc_render::Renderer`]，两者给出的宽度相同。量法由调用方给出，两处都用同一段
+//! 截短要按实际宽度来：绘制时量的是 [`cpui_render::Frame`]，界面排布时量的是
+//! [`cpui_render::Renderer`]，两者给出的宽度相同。量法由调用方给出，两处都用同一段
 //! 文字时结果也就一样。
 
 use std::borrow::Cow;
@@ -44,15 +44,29 @@ pub(crate) fn fit<'a>(
         keep += 1;
     }
     let byte = |i: usize| chars.get(i).map_or(text.len(), |c| c.0);
-    let (head, tail) = if middle {
-        (keep - keep / 2, keep / 2)
-    } else {
-        (keep, 0)
+    let shortened = |keep: usize| {
+        let (head, tail) = if middle {
+            (keep - keep / 2, keep / 2)
+        } else {
+            (keep, 0)
+        };
+        // 「…」前面不留空白（截在两个词之间时开头会以空格结尾）。
+        let (head, tail) = (text[..byte(head)].trim_end(), &text[byte(n - tail)..]);
+        format!("{head}…{tail}")
     };
-    // 「…」前面不留空白（截在两个词之间时开头会以空格结尾）。
-    Cow::Owned(format!(
-        "{}…{}",
-        text[..byte(head)].trim_end(),
-        &text[byte(n - tail)..]
-    ))
+    let mut out = shortened(keep);
+    // 量出来的宽度与各字素宽度之和可能对不上（字距、字形替换）：按实际宽度再收一收。
+    while keep > 0 && measure(&out) > max {
+        keep -= 1;
+        out = shortened(keep);
+    }
+    // 也可能算少了：能放下就多留一个字素。
+    while keep < limit {
+        let longer = shortened(keep + 1);
+        if measure(&longer) > max {
+            break;
+        }
+        (keep, out) = (keep + 1, longer);
+    }
+    Cow::Owned(out)
 }

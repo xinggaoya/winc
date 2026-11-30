@@ -3,6 +3,14 @@
 use super::*;
 use crate::app::NoticeKind;
 
+pub(in crate::app) mod start;
+
+pub(in crate::app) use start::{
+    Integration, Launch, bytes_path, default_shell_applies, environment, launch, os_bytes,
+    reported_path, terminal_path,
+};
+use start::{helper_path, integration_dir, local_cwd};
+
 /// 收掉一个工作区的终端面板：标签、等着建的标签都清掉，面板收起。
 ///
 /// 保留面板高度和检测到的 shell：前者与面板无关（下次打开还是这个高度），后者与面板无关
@@ -40,6 +48,9 @@ impl App {
 
     /// 一栏在 `card` 时竖向终端列表的区域。
     fn terminal_tab_list_in(&self, card: Rect) -> Option<Rect> {
+        if self.terminal_in_editor() {
+            return None;
+        }
         let shown = self
             .terminal
             .strip
@@ -135,7 +146,7 @@ impl App {
         let Some((first, cut)) = self.terminal.tab().map(TermTab::viewport) else {
             return (0, top);
         };
-        let scale = (self.frame.renderer.as_ref()).map_or(1.0, winc_render::Renderer::scale_factor);
+        let scale = (self.frame.renderer.as_ref()).map_or(1.0, cpui_render::Renderer::scale);
         let y = top - cut * self.fonts.terminal_line_height;
         (first, (y * scale).round() / scale)
     }
@@ -180,7 +191,7 @@ impl App {
         };
         match Client::start(&path, wake) {
             Ok(client) => {
-                client.send(&ToHelper::Theme(theme_colors(self.palette)));
+                client.send(&ToHelper::Theme(theme_colors(&self.palette)));
                 self.terminal_client = Some(client);
                 self.terminal.error = None;
             }
@@ -209,14 +220,39 @@ impl App {
 
     /// 光标在空行行首藏够了（见 [`TermTab::settle`]）：画出来；返回下一次要醒来的时刻。
     pub(crate) fn terminal_settle_tick(&mut self, now: Instant) -> Option<Instant> {
-        let tab = self.terminal.tab_mut()?;
-        let due = tab.settle? + SETTLE;
-        if now < due {
-            return Some(due);
+        let mut due = None;
+        let mut redraw = false;
+        let t = &mut self.terminal;
+        for at in 0..t.group_count() {
+            if !t.group_shown(at) {
+                continue;
+            }
+            let tab = if at == t.group_at {
+                t.tabs.get_mut(t.active)
+            } else {
+                let group = &mut t.groups[at];
+                group.tabs.get_mut(group.active)
+            };
+            let Some(tab) = tab else { continue };
+            let mut settle = |tab: &mut TermTab| {
+                if let Some(at) = tab.settle.map(|at| at + SETTLE) {
+                    if now < at {
+                        due = earliest(due, Some(at));
+                    } else {
+                        tab.settle = None;
+                        redraw = true;
+                    }
+                }
+            };
+            settle(tab);
+            if let Some(split) = &mut tab.split {
+                split.others.iter_mut().for_each(settle);
+            }
         }
-        tab.settle = None;
-        self.request_redraw();
-        None
+        if redraw {
+            self.request_redraw();
+        }
+        due
     }
 
     /// 开始、停止拖分隔条：拖的时候正在看的标签先把网格上面一屏的历史行取来（`TermTab::ahead`）。
@@ -241,6 +277,11 @@ impl App {
         }
         if self.focus == Focus::TerminalFind {
             self.focus = Focus::Terminal;
+        }
+        let t = &mut self.terminal;
+        t.crashed = t.tab_count() > 0;
+        if !t.crashed {
+            t.error = Some(winc_i18n::t!("terminal-helper-exited").into());
         }
     }
 
@@ -274,10 +315,15 @@ impl App {
 
     /// 确认框上确认了重新开始编号是 `id` 的标签。
     pub(crate) fn confirmed_terminal_restart(&mut self, id: u16) {
-        if let Some(index) = self.terminal.index_of(id) {
-            self.terminal.active = index;
-            self.restart_terminal_tab();
-        }
+        let Some(at) = self.terminal.group_of(id) else {
+            return;
+        };
+        self.with_terminal_group(at, |app| {
+            if let Some(index) = app.terminal.index_of(id) {
+                app.terminal.active = index;
+                app.restart_terminal_tab();
+            }
+        });
     }
 
     /// 重新开始：辅助进程退出了时所有标签在各自最后的目录里重开；shell 退出了或者伪终端断开了时
@@ -312,6 +358,7 @@ impl App {
             t.want_names = wanted.iter().map(|tab| tab.name.clone()).collect();
             t.want_shells = wanted.iter().map(|tab| tab.shell.clone()).collect();
             t.want_into.clear();
+            t.want_editor.clear();
             t.want_groups = if t.groups.is_empty() {
                 Vec::new()
             } else {
@@ -338,6 +385,9 @@ impl App {
         }
         let (cwd, name, old, shell) =
             (tab.cwd.clone(), tab.name.clone(), tab.id, tab.shell.clone());
+        if t.editor_document().is_some() {
+            t.split_into = Some(old);
+        }
         // 先建新的再关旧的：关掉最后一个标签时辅助进程跟着退出（见 `close_terminal_tab_now`），
         // 只有这一个标签时不必为了重开换一个辅助进程。
         self.new_terminal_tab_with(cwd, shell);
@@ -368,6 +418,16 @@ impl App {
         for slot in &mut self.workspaces.slots {
             reset_terminal_panel(&mut slot.terminal);
         }
+        // 终端里的文档拆出来：它们不再是终端的一部分，成为普通的标签。
+        let documents: Vec<_> = self
+            .terminal
+            .groups
+            .iter()
+            .filter_map(|group| group.editor)
+            .collect();
+        for document in documents {
+            self.detach_terminal_editor_document(document);
+        }
         if self.focus.in_terminal() {
             self.focus = Focus::Editor;
         }
@@ -378,29 +438,41 @@ impl App {
     /// 主题变了：告诉辅助进程，程序再来问颜色时答新的。
     pub(crate) fn terminal_theme_changed(&mut self) {
         if let Some(client) = &self.terminal_client {
-            client.send(&ToHelper::Theme(theme_colors(self.palette)));
+            client.send(&ToHelper::Theme(theme_colors(&self.palette)));
         }
     }
 
     /// 网格放得下几列几行，以及像素尺寸（物理像素，程序查询时回答它）。
     pub(in crate::app) fn terminal_size(&self) -> Size {
-        let grid = grid_rect(
-            self.terminal_content_card(),
-            self.fonts.terminal_line_height,
-        );
+        self.grid_size(self.terminal_content_card())
+    }
+
+    /// 内容范围为 `card` 的终端网格放得下几列几行，以及像素尺寸（见 [`Self::terminal_size`]）。
+    pub(in crate::app) fn grid_size(&self, card: Rect) -> Size {
+        let grid = grid_rect(card, self.fonts.terminal_line_height);
         let cols = (grid.w / self.metrics.terminal_cell).floor().max(2.0);
         let rows = (grid.h / self.fonts.terminal_line_height).floor().max(1.0);
         let scale = self
             .frame
             .renderer
             .as_ref()
-            .map_or(1.0, winc_render::Renderer::scale_factor);
+            .map_or(1.0, cpui_render::Renderer::scale);
         Size {
             cols: cols.min(f32::from(u16::MAX)) as u16,
             rows: rows.min(f32::from(u16::MAX)) as u16,
             width: (cols * self.metrics.terminal_cell * scale) as u16,
             height: (rows * self.fonts.terminal_line_height * scale) as u16,
         }
+    }
+
+    /// 终端的大小是否正随拖动分隔条或侧栏、面板的动画持续变化。
+    fn terminal_layout_moving(&self) -> bool {
+        self.text_width_changing()
+            || matches!(
+                self.pointer.drag,
+                crate::app::Drag::TerminalSplit { .. }
+                    | crate::app::Drag::TerminalGroupSplit { .. }
+            )
     }
 
     /// 正在用的一栏的网格放不下一整行的零头（见 [`grid_slack`]）。
@@ -412,9 +484,9 @@ impl App {
     /// 按正在用的一栏的大小记下各标签显示几行，并把新尺寸告诉正在看的标签；返回下一次要补发
     /// 尺寸的时刻（见 `TerminalPanel::resize_due`）。
     ///
-    /// 每个标签同时只有一个尺寸在路上：上一个尺寸重排好的一帧回来后发下一个（中间的跳过），
-    /// 辅助进程和 shell 不会积压；只改正在看的标签，改宽度要重排整个回滚缓冲（一万行约 11 ms），
-    /// 后台标签一起排会阻塞几十毫秒，切过来时再改。
+    /// 布局在动或大小连续变化时先不发，稳定满 `RESIZE_SETTLE` 后发一次，静止后的单次变化立即发；
+    /// 每个标签同时只有一个尺寸在路上。只改正在看的标签：改宽度要重排整个回滚缓冲（一万行约
+    /// 11 ms）。
     fn size_terminal_group(&mut self, now: Instant) -> Option<Instant> {
         let size = self.terminal_size();
         let slack = self.terminal_slack();
@@ -435,6 +507,7 @@ impl App {
                 })
             })
             .collect();
+        let moving = self.terminal_layout_moving();
         let t = &mut self.terminal;
         let client = self.terminal_client.as_ref()?;
         let tab = t.tabs.get_mut(t.active)?;
@@ -444,7 +517,22 @@ impl App {
                 .find(|(id, _)| *id == tab.id)
                 .map_or(size, |(_, size)| *size);
             tab.shown = usize::from(size.rows);
+            let last = tab.settling;
+            let changed = last.is_none_or(|(seen, _)| seen != size);
+            if changed {
+                tab.settling = Some((size, now));
+            }
             if tab.size == size || tab.ended.is_some() {
+                return;
+            }
+            // 静止之后的单次变化（例如收起侧栏）立即发；仍在变化、或刚变化过时等它稳定。
+            let quiet = last.is_none_or(|(_, at)| now >= at + RESIZE_SETTLE);
+            let settled = tab
+                .settling
+                .is_some_and(|(_, at)| now >= at + RESIZE_SETTLE);
+            if moving || !(changed && quiet || settled) {
+                let at = tab.settling.map_or(now, |(_, at)| at);
+                due = earliest(due, Some(at + RESIZE_SETTLE));
                 return;
             }
             match tab.resizing {
@@ -467,7 +555,16 @@ impl App {
 
     /// 排版之后：要新建标签时建；尺寸变了告诉每个标签；往上翻着缺历史行时取回来。
     pub(in crate::app) fn sync_terminal(&mut self) {
-        if !self.terminal.open || self.layout.terminal.h <= 0.0 {
+        let shown = (0..self.terminal.group_count()).any(|at| self.terminal.group_shown(at));
+        // 编辑区有终端、或要在编辑区新建终端时，面板收起也要建标签。
+        let editor_waiting = !self.terminal.want.is_empty()
+            && (self
+                .terminal
+                .groups
+                .iter()
+                .any(|group| group.editor.is_some())
+                || self.terminal.want_editor.iter().any(Option::is_some));
+        if !shown && !editor_waiting {
             return;
         }
         // 临时换进了别的栏：标签要建在正在用的一栏里，换回来以后再排。
@@ -480,10 +577,15 @@ impl App {
         let focused = self.terminal.group_at;
         let mut due = None;
         for at in (0..self.terminal.group_count()).filter(|&at| at != focused) {
+            if !self.terminal.group_shown(at) {
+                continue;
+            }
             let next = self.with_terminal_group(at, |app| app.size_terminal_group(now));
             due = earliest(due, next);
         }
-        due = earliest(due, self.size_terminal_group(now));
+        if self.terminal.group_shown(focused) {
+            due = earliest(due, self.size_terminal_group(now));
+        }
         self.terminal.resize_due = due;
         if !self.helper_ready {
             return;
@@ -516,10 +618,13 @@ impl App {
             return;
         };
         let client = &owned;
+        // 在编辑区新建的终端：先建在面板的栏里，客户端放回后移到编辑区。
+        let mut to_editor = Vec::new();
         if let Some((cwd, shell, integration, python)) = spawn.filter(|_| t.error.is_none()) {
             let names = std::mem::take(&mut t.want_names);
             let shells = std::mem::take(&mut t.want_shells);
             let intos = std::mem::take(&mut t.want_into);
+            let editors = std::mem::take(&mut t.want_editor);
             let columns = std::mem::take(&mut t.want_groups);
             // 等着送的输入给建好以后要看的那个标签：新建的（排在最后），或者重开时原来看的那个。
             let target = t
@@ -551,6 +656,12 @@ impl App {
                     None => Integration::Off,
                 };
                 let shell = chosen.as_deref().or(shell.as_deref());
+                // 在编辑区新建的终端按它将要所在的窗格的大小启动，shell 的第一屏不必重排。
+                let size = editors
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .map_or(size, |(_, size)| size);
                 let launch = launch(shell, dir.clone(), cfg!(windows), integrated);
                 client.send(&ToHelper::Spawn {
                     tab: id,
@@ -581,11 +692,26 @@ impl App {
                 // 远端的终端不会因目录为空而换成本机的 shell。
                 tab.cwd = dir;
                 // 拆分出的终端加进原来的标签，排在前台终端的后面并成为前台。
-                let into = (intos.get(i).copied().flatten()).and_then(|into| t.index_of(into));
+                let into = intos
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .and_then(|id| t.group_of(id).map(|at| (at, id)));
                 match into {
-                    Some(index) => {
-                        super::insert_pane(&mut t.tabs, index, tab);
-                        t.active = index;
+                    Some((at, into)) => {
+                        let (tabs, active) = if at == t.group_at {
+                            (&mut t.tabs, &mut t.active)
+                        } else {
+                            let group = &mut t.groups[at];
+                            (&mut group.tabs, &mut group.active)
+                        };
+                        if let Some(index) = tabs
+                            .iter()
+                            .position(|tab| tab.panes().any(|pane| pane.id == into))
+                        {
+                            super::insert_pane(tabs, index, tab);
+                            *active = index;
+                        }
                     }
                     // 恢复现场时放进它原来的那一栏。
                     None => match columns.get(i) {
@@ -597,9 +723,12 @@ impl App {
                     },
                 }
                 t.focus_sent = false;
+                if let Some((drop, _)) = editors.get(i).copied().flatten() {
+                    to_editor.push((id, drop));
+                }
             }
             if let Some(active) = t.want_active.take() {
-                t.focus_flat(active.min(t.tab_count().saturating_sub(1)));
+                t.focus_shell(active);
             }
             t.drop_empty_groups();
         }
@@ -623,13 +752,15 @@ impl App {
                 tab.slack = slack;
                 tab.name.clone_from(&start.config.name);
                 tab.run = Some(start.config);
-                t.tabs.push(tab);
-                t.active = t.tabs.len() - 1;
+                t.place_tab(t.panel_at, tab, None);
                 t.focus_sent = false;
                 replaced.extend(start.replaces.map(|old| (id, old)));
             }
         }
         self.terminal_client = Some(owned);
+        for (id, drop) in to_editor {
+            self.move_terminal_tab_to_editor(id, drop);
+        }
         self.retire_run_tabs(replaced);
         self.drop_other_tab_state();
         self.fetch_terminal_history();
@@ -789,6 +920,8 @@ impl App {
                 }
             }
         }
+        // 标题和前台进程随消息变化，编辑区中的终端标签跟着改名。
+        shown |= self.sync_terminal_editor_titles();
         if shown || self.terminal.visible_state() != before {
             self.request_redraw();
         }
@@ -908,7 +1041,7 @@ impl App {
                 }
                 // 只接受正在看的标签写剪贴板：看不见的标签里的输出不能在用户不知情时改写它。
                 Event::Clipboard(text) => {
-                    if t.open && t.index_of(id) == Some(t.active) {
+                    if t.group_shown(t.group_at) && t.index_of(id) == Some(t.active) {
                         self.set_clipboard(text, false);
                     }
                 }
@@ -973,7 +1106,7 @@ impl App {
             }
             FromHelper::Disconnected { tab: id } => {
                 // 面板保存、在看别的标签时看不到标签栏上的说明：提示一声，标签上留红点。
-                let seen = t.open && t.index_of(id) == Some(t.active);
+                let seen = t.group_shown(t.group_at) && t.index_of(id) == Some(t.active);
                 if let Some(tab) = t.by_id(id) {
                     tab.ended = Some(TabEnd::Disconnected);
                     if !seen {
@@ -1017,275 +1150,6 @@ impl App {
             }
         }
     }
-}
-
-/// 辅助进程的路径：环境变量 `WINC_PTY` 指定的，否则是和主程序放在一起的 `winc-pty`（Windows 上
-/// 是 `winc-pty.exe`；安装包中是 `Contents/MacOS/winc-pty`，开发时是 `target/debug/winc-pty`）。
-#[allow(
-    clippy::disallowed_methods,
-    reason = "只访问本机：辅助进程与主程序在同一目录"
-)]
-fn helper_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("WINC_PTY") {
-        return Some(path.into());
-    }
-    let exe = std::env::current_exe().ok()?;
-    let path = exe
-        .parent()?
-        .join(format!("winc-pty{}", std::env::consts::EXE_SUFFIX));
-    path.exists().then_some(path)
-}
-
-/// 设置中的默认 shell 是否用于在目录 `dir` 新建的终端：目录在远端主机上，或在 Windows 上位于
-/// WSL 发行版中时不用。菜单中明确选择的 shell 不受此限制。
-pub(super) fn default_shell_applies(dir: &[u8], windows: bool) -> bool {
-    let dir = bytes_path(dir);
-    let in_distro = windows && winc_editor::wsl::locate(&dir).is_some();
-    !winc_backend::is_remote(&dir) && !in_distro
-}
-
-/// 把 shell 报告的工作目录 `path` 转换为编辑器使用的路径（见 [`reported_path`]）；不采用时返回
-/// `None`。重启标签和恢复现场都使用该目录。
-fn local_cwd(root: Option<&std::path::Path>, path: Vec<u8>) -> Option<Vec<u8>> {
-    let reported = bytes_path(&path);
-    if winc_backend::is_remote(&reported) {
-        return None;
-    }
-    Some(match root {
-        Some(root) => os_bytes(terminal_path(root, reported).as_os_str()),
-        None => path,
-    })
-}
-
-/// 把终端输出给出的路径 `path`（工作目录、输出中的文件位置）转换为编辑器使用的路径，见
-/// [`terminal_path`]。
-///
-/// 写成虚拟路径的不采用，返回 `None`：虚拟路径指定连接的主机，只由编辑器自己生成，终端的输出
-/// 不能借此让标签、链接指向任意主机。
-pub(in crate::app) fn reported_path(
-    root: Option<&std::path::Path>,
-    path: PathBuf,
-) -> Option<PathBuf> {
-    if winc_backend::is_remote(&path) {
-        return None;
-    }
-    Some(match root {
-        Some(root) => terminal_path(root, path),
-        None => path,
-    })
-}
-
-/// 把终端中的路径 `path` 转换为编辑器使用的路径：打开的目录 `root` 在远端主机上时，`/` 开头的
-/// 路径是那台主机上的路径；位于 WSL 发行版中时属于同一发行版。其余路径原样返回。
-///
-/// 已经是远端主机上的路径时原样返回：标签记下的目录、恢复的现场都是换算过的，Unix 上这种路径
-/// 同样以 `/` 开头，再换算一次会指向错误的位置。来自终端输出的路径经 [`reported_path`] 换算。
-pub(in crate::app) fn terminal_path(root: &std::path::Path, path: PathBuf) -> PathBuf {
-    if winc_backend::is_remote(&path) {
-        return path;
-    }
-    let bytes = os_bytes(path.as_os_str());
-    match winc_backend::locate(root) {
-        Some(at) if bytes.first() == Some(&b'/') => winc_backend::virtual_path(&at.target, &bytes),
-        Some(_) => path,
-        None => winc_editor::wsl::from_terminal(root, path),
-    }
-}
-
-/// shell 集成脚本放在哪里（配置目录下的 `shell`）；`terminal.shellIntegration` 关了时不注入。
-fn integration_dir(config: &winc_config::Config) -> Option<Vec<u8>> {
-    if config.terminal_shell_integration == Some(false) {
-        return None;
-    }
-    let config = winc_config::config_path()?;
-    Some(os_bytes(config.parent()?.join("shell").as_os_str()))
-}
-
-/// 返回给终端的环境变量：winc 自己的环境原样传过去，登录 shell 会再读用户的配置补齐 `PATH`，
-/// 不必先向登录 shell 查询一次。
-///
-/// `terminal.prompt` 关了时加上 `WINC_PROMPT=0`，集成脚本就不替换默认的提示符。
-/// 远端主机上的 shell 是否注入集成脚本；本机的 shell 由辅助进程按脚本目录决定。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Integration {
-    /// 不注入：设置里关了，或要运行的是一条命令。
-    Off,
-    /// 注入；`prompt` 为假时不换上 winc 的提示符（`terminal.prompt`），`python` 为假时不加载
-    /// 启动目录中的 Python 环境。
-    On { prompt: bool, python: bool },
-}
-
-/// 新终端的启动方式：程序、参数和工作目录。
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Launch {
-    /// 要运行的程序；`None` 表示用户的默认 shell。
-    pub(super) program: Option<Vec<u8>>,
-    pub(super) args: Vec<Vec<u8>>,
-    pub(super) login: bool,
-    pub(super) cwd: Vec<u8>,
-}
-
-/// 返回在目录 `cwd` 新建终端时的启动方式。
-///
-/// `cwd` 在远端主机上时运行 `ssh` 登录那台主机并进入该目录，见 [`remote_launch`]。
-///
-/// 设置了 `shell` 时运行该命令（分词见 [`super::shells::command_words`]）。在 Windows（`windows`）
-/// 上且 `cwd` 位于 WSL 发行版中时，进入对应的发行版和目录：目录由 `wsl.exe` 的参数指定，进程本身
-/// 从家目录启动。其余情况运行默认 shell。
-pub(super) fn launch(
-    shell: Option<&str>,
-    cwd: Vec<u8>,
-    windows: bool,
-    integration: Integration,
-) -> Launch {
-    if let Some(at) = winc_backend::locate(&bytes_path(&cwd)) {
-        let ready = crate::app::remote::shell_ready(&at.target);
-        // 只接受那台主机上的绝对路径（由调用方按检测到的 shell 确认）；本机的命令不适用。
-        let shell = shell
-            .and_then(super::shells::program_path)
-            .filter(|path| path.starts_with('/'));
-        return remote_launch(&at, integration, ready, shell.as_deref());
-    }
-    // Windows 上 `/` 开头的目录来自 WSL 中的 shell，不是 Windows 程序可用的工作目录。
-    let cwd = if windows && cwd.first() == Some(&b'/') {
-        Vec::new()
-    } else {
-        cwd
-    };
-    let mut words = shell
-        .map(super::shells::command_words)
-        .unwrap_or_default()
-        .into_iter();
-    if let Some(program) = words.next() {
-        return Launch {
-            program: Some(program.into_bytes()),
-            args: words.map(String::into_bytes).collect(),
-            login: !windows,
-            cwd,
-        };
-    }
-    let dir = String::from_utf8_lossy(&cwd);
-    let place = windows
-        .then(|| winc_editor::wsl::locate(std::path::Path::new(dir.as_ref())))
-        .flatten();
-    let Some(place) = place else {
-        return Launch {
-            program: None,
-            args: Vec::new(),
-            login: true,
-            cwd,
-        };
-    };
-    let args = ["-d", place.distro.as_str(), "--cd", place.path.as_str()];
-    Launch {
-        program: Some(b"wsl.exe".to_vec()),
-        args: args.iter().map(|arg| arg.as_bytes().to_vec()).collect(),
-        login: false,
-        cwd: Vec::new(),
-    }
-}
-
-/// 返回在远端主机上的目录 `at` 新建终端时的启动方式：在本机的终端里运行 `ssh`，登录后进入该目录并换
-/// 成那台主机上用户的登录 shell；启用了 shell 集成时一并注入。
-///
-/// 编辑器的连接可以复用时，`ssh` 经它开会话，不再登录；否则是另一条连接，为该主机指定了密钥文件时也
-/// 用它。`RemoteCommand=none` 使配置中的登录命令不与这里的命令冲突。远端的命令先经用户的登录 shell
-/// 解释，写法只用各种 shell 共有的部分，目录包在单引号内；设置中的 `shell` 是本机的命令，不适用。
-fn remote_launch(
-    at: &winc_backend::Location,
-    integration: Integration,
-    ready: bool,
-    shell: Option<&str>,
-) -> Launch {
-    // 集成脚本已写到那台主机上（`ready`）时由其中的启动脚本启动 shell（见
-    // `winc_pty::scripts`），否则直接启动登录 shell。`shell` 是那台主机上的路径，由调用方
-    // 确认过在那台主机上存在。
-    let start = match (integration, shell) {
-        (Integration::On { prompt, python }, _) if ready => {
-            winc_pty::scripts::remote_command(prompt, python, shell)
-        }
-        (_, Some(shell)) => format!("exec {} -l", winc_pty::scripts::single_quoted(shell)),
-        (_, None) => "exec $SHELL -l".to_owned(),
-    };
-    let dir = String::from_utf8_lossy(&at.path).replace('\'', r"'\''");
-    let mut args: Vec<String> = ["-t", "-o", "RemoteCommand=none"].map(str::to_owned).into();
-    // 编辑器的连接可以复用时经它开会话，不再握手和认证；用不上时 `ssh` 自行单独登录。
-    if let Some(options) = winc_backend::remote::shared(&at.target) {
-        args.extend(options);
-    }
-    // 与编辑器的连接用同一个密钥文件。
-    if let Some(key) = winc_backend::remote::identity(&at.target) {
-        args.extend(["-i".to_owned(), key]);
-    }
-    if let Some(port) = at.target.port() {
-        args.extend(["-p".to_owned(), port.to_string()]);
-    }
-    args.extend([
-        at.target.host().into_owned(),
-        "--".to_owned(),
-        format!("cd '{dir}' && {start}"),
-    ]);
-    Launch {
-        program: Some(b"ssh".to_vec()),
-        args: args.into_iter().map(String::into_bytes).collect(),
-        login: false,
-        cwd: Vec::new(),
-    }
-}
-
-/// 返回给终端的环境变量；`prompt`、`python` 为假时分别加上 `WINC_PROMPT=0`、`WINC_PYTHON=0`，
-/// 集成脚本据此不替换默认提示符、不加载启动目录中的 Python 环境。
-pub(super) fn environment(prompt: bool, python: bool) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut env: Vec<_> = std::env::vars_os()
-        .filter(|(k, _)| k != "WINC_PROMPT" && k != "WINC_PYTHON")
-        .map(|(k, v)| (os_bytes(&k), os_bytes(&v)))
-        .collect();
-    if !prompt {
-        env.push((b"WINC_PROMPT".to_vec(), b"0".to_vec()));
-    }
-    if !python {
-        env.push((b"WINC_PYTHON".to_vec(), b"0".to_vec()));
-    }
-    // 从图形界面启动时没有区域设置：按系统的首选语言补上 `LANG`。系统没有对应的区域数据时
-    // 不补，由辅助进程只声明字符编码。
-    #[cfg(target_os = "macos")]
-    if !env
-        .iter()
-        .any(|(k, _)| matches!(&k[..], b"LANG" | b"LC_ALL" | b"LC_CTYPE"))
-        && let Some(name) = winc_i18n::Locale::system_posix()
-        && winc_backend::fs::is_dir(
-            std::path::Path::new("/usr/share/locale").join(format!("{name}.UTF-8")),
-        )
-    {
-        env.push((b"LANG".to_vec(), format!("{name}.UTF-8").into_bytes()));
-    }
-    env
-}
-
-/// 路径、环境变量按原样的字节传给辅助进程（它们不一定是 UTF-8）。
-#[cfg(unix)]
-pub(super) fn os_bytes(s: &std::ffi::OsStr) -> Vec<u8> {
-    use std::os::unix::ffi::OsStrExt;
-    s.as_bytes().to_vec()
-}
-
-/// 路径、环境变量按原样的字节传给辅助进程；非 Unix 平台只能先按 UTF-8 有损转换。
-#[cfg(not(unix))]
-pub(super) fn os_bytes(s: &std::ffi::OsStr) -> Vec<u8> {
-    s.to_string_lossy().into_owned().into_bytes()
-}
-
-/// [`os_bytes`] 反过来：辅助进程报的目录换成路径。
-#[cfg(unix)]
-pub(super) fn bytes_path(bytes: &[u8]) -> PathBuf {
-    use std::os::unix::ffi::OsStrExt;
-    PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
-}
-
-/// [`os_bytes`] 反过来：辅助进程报的目录换成路径；非 Unix 平台按 UTF-8 有损转换。
-#[cfg(not(unix))]
-pub(super) fn bytes_path(bytes: &[u8]) -> PathBuf {
-    PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
 // 测试用 sh 脚本冒充辅助进程。

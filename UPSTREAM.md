@@ -13,8 +13,8 @@ future changes come from, how to sync, and where conflicts are likely.
 | 地址 | <https://github.com/DEEIX-AI/Winc> |
 | 默认分支 | `dev`（上游在 `dev` 上开发，发布走 tag） |
 | 主页 | <https://winc.si> |
-| 许可 | Apache License 2.0（见 `LICENSE` 与 `NOTICE`） |
-| 技术栈 | Rust 2024（`rust-toolchain.toml` 固定 1.99.1）、winit、自研 CPU 光栅化器 |
+| 许可 | GNU General Public License v3.0 or later（0.2.0 之前为 Apache License 2.0，见 `LICENSE` 与 `NOTICE`） |
+| 技术栈 | Rust 2024（`rust-toolchain.toml` 固定 1.99.1）、winit、CPUI（上游自 0.2.0 起改用 CPUI 渲染） |
 
 上游的提交历史原样保留在本仓库中：两个仓库共享同一段祖先提交，因此 `git merge upstream/dev`
 能算出准确的三方合并结果。

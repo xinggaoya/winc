@@ -166,7 +166,9 @@ impl App {
         if searching {
             self.panels.global.open = true;
         }
-        self.open_folder_now(&target);
+        // 按打开时的写法打开目录：经符号链接打开时，文件树记的是链接的写法，
+        // 真实路径只用来认出「已经开着这个目录」。
+        self.open_folder_now(path);
         // 目录打开后才知道它的名字与位置：记回格子，标签上写的就是它。
         self.sync_active_slot();
         if terminal_open {

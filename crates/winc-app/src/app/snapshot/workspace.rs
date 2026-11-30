@@ -3,10 +3,14 @@
 
 use super::*;
 
+mod chosen;
 pub(super) mod columns;
 pub(super) mod folders;
+#[cfg(unix)]
+mod links;
 pub(super) mod loading;
 pub(super) mod multi_workspace;
+mod new_files;
 pub(super) mod outline;
 mod panes;
 pub(super) mod picker;
@@ -17,7 +21,7 @@ pub(super) mod search;
 // 全局搜索弹窗与「在文件中查找的对话框」的测试：本仓库与上游各自新增了同名模块，两边都保留，
 // 合在一个文件里。
 pub(super) mod search_dialog;
-// 搜索结果以树形显示的测试。
+mod search_open;
 mod search_tree;
 pub(super) mod selection;
 pub(super) mod session;

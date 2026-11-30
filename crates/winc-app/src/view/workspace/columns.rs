@@ -70,7 +70,7 @@ pub(in crate::view) fn draw_right_button(app: &App, frame: &mut Frame<'_>) {
     if button.w <= 0.0 {
         return;
     }
-    let p = app.palette;
+    let p = &*app.palette;
     let hovered = app.pointer.hover == Hover::RightButton;
     let on = !app.panels.right_hidden;
     // 按钮在窗口右上角，不在中间那一栏的顶栏里：按窗口裁剪。
@@ -88,7 +88,7 @@ pub(in crate::view) fn draw_panel_title(
     header: Rect,
     panel: Panel,
 ) -> f32 {
-    let p = app.palette;
+    let p = &*app.palette;
     let icon = (header.x + 10.0, center(header).1);
     let color = p.text_muted;
     match panel {

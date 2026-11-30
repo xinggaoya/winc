@@ -1,10 +1,10 @@
-//! 各区域的点击：全局搜索弹窗、设置浮层、快速打开、输入框、文件树、编辑区。
+//! 各区域的点击：全局搜索面板、设置浮层、快速打开、输入框、文件树、编辑区。
 
 use super::*;
 use winc_config::Panel;
 
 impl App {
-    /// 返回侧栏顶部切换按钮里的悬停目标；不在这些位置时返回 `None`。
+    /// 返回侧栏顶部切换按钮和搜索面板中的悬停目标；不在这些位置时返回 `None`。
     pub(super) fn panel_hover_at(&self, x: f32, y: f32) -> Option<Hover> {
         let spilled = self.in_commit_overflow(x, y) || self.in_result_overflow(x, y);
         // 左右两栏：点在其中一栏里（或溢出到栏外的行）才算。
@@ -16,7 +16,7 @@ impl App {
             return None;
         }
 
-        // 第二行的项目和分支，三个视图都一样。
+        // 第二行的项目和分支，各个面板都一样。
         if self.hits.project.contains(x, y) {
             return Some(Hover::ProjectName);
         }
@@ -289,9 +289,17 @@ impl App {
         true
     }
 
-    /// (`x`, `y`) 是否在侧栏分隔条上；Git 文件名浮层不抢占调整宽度的区域。
-    fn on_sidebar_splitter(&self, x: f32, y: f32) -> bool {
-        self.panels.sidebar.visible && self.layout.splitter.contains(x, y)
+    /// (`x`, `y`) 是否在可以拖动的侧栏分隔条上。
+    ///
+    /// 写全名的那一行（文件树、改动列表、搜索结果）画在分隔条之上：在这一行的高度内按下作用于
+    /// 这一行，与看到的一致；其他高度仍可拖动分隔条。鼠标从编辑区一侧移到分隔条上时没有行在写
+    /// 全名，分隔条照常可以拖动。
+    pub(super) fn on_sidebar_splitter(&self, x: f32, y: f32) -> bool {
+        self.panels.sidebar.visible
+            && self.layout.splitter.contains(x, y)
+            && !self.over_tree_overflow_row(y)
+            && !self.over_commit_overflow_row(y)
+            && !self.over_result_overflow_row(y)
     }
 
     /// (`x`, `y`) 是否在右栏分隔条上。
@@ -304,7 +312,7 @@ impl App {
         self.on_sidebar_splitter(x, y) || self.on_right_splitter(x, y)
     }
 
-    /// 是否已处理对侧栏顶部切换按钮或提交面板的点击。
+    /// 是否已处理对侧栏顶部切换按钮或搜索面板的点击。
     pub(super) fn click_panel(&mut self, x: f32, y: f32) -> bool {
         let spilled = self.in_commit_overflow(x, y) || self.in_result_overflow(x, y);
         let left = self.layout.sidebar;
@@ -398,11 +406,23 @@ impl App {
             .as_ref()
             .map(|f| (Focus::Prompt, true, f));
         let rename = self.terminal.rename.as_ref().map(|(id, field)| {
-            let shown = self.hits.terminal.iter().any(|(rect, hit)| {
-                matches!(hit, crate::app::terminal::HeaderHit::Tab(index)
-                    if rect.contains(x, y)
-                        && self.terminal.tabs.get(*index).is_some_and(|tab| tab.id == *id))
-            });
+            let shown = if let Some(document) = self.terminal.editor_document() {
+                self.editor.active().is_some_and(|doc| doc.id == document)
+                    && self.terminal.tab().is_some_and(|tab| tab.id == *id)
+                    && self.hits.tabs.iter().any(|hit| {
+                        self.editor
+                            .documents
+                            .get(hit.index)
+                            .is_some_and(|doc| doc.id == document)
+                            && hit.tab.contains(x, y)
+                    })
+            } else {
+                self.hits.terminal.iter().any(|(rect, hit)| {
+                    matches!(hit, crate::app::terminal::HeaderHit::Tab(index)
+                        if rect.contains(x, y)
+                            && self.terminal.tabs.get(*index).is_some_and(|tab| tab.id == *id))
+                })
+            };
             (Focus::TerminalRename, shown, field)
         });
         let terminal_find =
@@ -565,7 +585,7 @@ impl App {
                 // 点在已有的光标上是移除，不继续拖动。
                 let added = self.editor.active().map(|d| d.selections().0.len()) > before;
                 if added {
-                    self.pointer.drag = Drag::AddSelect { origin: pos };
+                    self.start_text_drag(Drag::AddSelect { origin: pos });
                 }
             }
             return;
@@ -573,11 +593,11 @@ impl App {
 
         // 在选中的文字上按下：可能要拖动这段文字，选区保留到开始拖动或松开时再定。
         if count == 1 && !shift && !l.gutter.contains(x, y) && self.press_on_selection(x, y) {
-            self.pointer.drag = Drag::MoveText {
+            self.start_text_drag(Drag::MoveText {
                 press: (x, y),
                 at: pos,
                 moving: false,
-            };
+            });
             return;
         }
 
@@ -595,24 +615,24 @@ impl App {
             2 => {
                 let (a, b) = movement::word_at(doc.text(), pos);
                 doc.selection = Selection::new(a, b);
-                self.pointer.drag = Drag::Select {
+                self.start_text_drag(Drag::Select {
                     by_word: true,
                     origin: (a, b),
-                };
+                });
             }
             3 => {
                 let (line, _) = doc.text().pos_to_line_col(pos);
                 let span = doc.text().line_span(line);
                 doc.selection = Selection::new(span.start, span.end);
-                self.pointer.drag = Drag::SelectLine { line };
+                self.start_text_drag(Drag::SelectLine { line });
             }
             _ => {
                 let anchor = if shift { doc.selection.anchor } else { pos };
                 doc.selection = Selection::new(anchor, pos);
-                self.pointer.drag = Drag::Select {
+                self.start_text_drag(Drag::Select {
                     by_word: false,
                     origin: (anchor, anchor),
-                };
+                });
             }
         }
     }
@@ -626,7 +646,7 @@ impl App {
             if let Some(doc) = self.editor.active_mut() {
                 doc.record_cursors();
             }
-            self.pointer.drag = Drag::Columns { anchor };
+            self.start_text_drag(Drag::Columns { anchor });
             self.drag_columns(x, y, anchor);
         }
     }
@@ -648,9 +668,9 @@ impl App {
         doc.record_cursors();
         doc.select_columns(anchor, press, tab_width);
         self.cursors_changed();
-        self.pointer.drag = Drag::ColumnClick {
+        self.start_text_drag(Drag::ColumnClick {
             origin: (x, y),
             anchor: press,
-        };
+        });
     }
 }

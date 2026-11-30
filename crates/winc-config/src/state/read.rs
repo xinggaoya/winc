@@ -195,12 +195,15 @@ impl State {
                 run: s.get("run").and_then(Json::as_str).map(str::to_owned),
                 folders,
                 readonly,
+                languages: read_chosen(s, "languages"),
+                encodings: read_chosen(s, "encodings"),
                 readonly_all: s.get("readOnlyAll").and_then(Json::as_bool) == Some(true),
                 name: s.get("name").and_then(Json::as_str).map(str::to_owned),
                 project: s.get("project").and_then(Json::as_str).map(PathBuf::from),
                 sidebar_hidden: (s.get("sidebarHidden").and_then(Json::as_bool)).unwrap_or(false),
                 window: (s.get("window").and_then(Json::as_object)).and_then(window_frame),
                 panes: s.get("panes").and_then(read_panes),
+                repositories: read_repositories(s),
             })
         };
 

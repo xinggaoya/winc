@@ -3,8 +3,8 @@
 //! 窗口分成三栏：左栏放文件树等面板，中间是编辑区和终端（固定，不参与配置），右栏放 Git
 //! 等面板。哪面板放在哪一栏、各栏里的顺序由用户配置决定（见 [`crate::app::PanelLayout`]）。
 
+use cpui_render::Rect;
 use winc_config::Panel;
-use winc_render::Rect;
 
 /// 一栏里最多能放的面板数：面板的种类数。
 pub const MAX_PANELS: usize = winc_config::Panel::ALL.len();

@@ -12,16 +12,16 @@ use winc_config::Panel;
 /// 绘制「面板」页。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, body: Rect) {
     let layout = app.panels_layout();
-    let p = app.palette;
+    let p = &*app.palette;
 
     for &(rect, title, _) in &layout.headings {
         ui_text_small(frame, app, rect.x, rect, title, p.text_dim, body);
     }
     for &group in &layout.groups {
-        frame.rect_clipped(group, p.group_bg, RADIUS_BAR, body);
+        frame.rect_clipped(group, RADIUS_BAR, p.group_bg, body);
     }
     for &line in &layout.separators {
-        frame.rect_clipped(line, p.separator, 0.0, body);
+        frame.rect_clipped(line, 0.0, p.separator, body);
     }
 
     // 正在拖动的那一行跟着鼠标走，画在其他行之上。
@@ -51,7 +51,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, body: Rect) {
         });
         // 落点：一条横线，标出松手后面板会插在哪儿。
         if let Some(line) = drop_line(app, &layout, body) {
-            frame.rect_clipped(line, p.accent, 1.0, body);
+            frame.rect_clipped(line, 1.0, p.accent, body);
         }
     }
 
@@ -95,7 +95,7 @@ fn draw_row(app: &App, frame: &mut Frame<'_>, row: &PanelRow, clip: Rect) {
 
 /// 绘制一行，行放在 `at` 处：拖动中的行跟着鼠标走时用。
 fn draw_row_at(app: &App, frame: &mut Frame<'_>, row: &PanelRow, at: Rect, clip: Rect) {
-    let p = app.palette;
+    let p = &*app.palette;
     // 把手跟着行走：拖动中的行整体移动。
     let handle = Rect::new(
         at.x + SETTINGS_INSET,
@@ -111,8 +111,8 @@ fn draw_row_at(app: &App, frame: &mut Frame<'_>, row: &PanelRow, at: Rect, clip:
         let y = handle.y + 5.0 + i as f32 * 5.0;
         frame.rect_clipped(
             Rect::new(handle.x + 2.0, y, handle.w - 4.0, 1.5),
-            color,
             0.75,
+            color,
             clip,
         );
     }
@@ -150,7 +150,7 @@ fn draw_row_at(app: &App, frame: &mut Frame<'_>, row: &PanelRow, at: Rect, clip:
         let rect = shift(rect);
         let hovered = app.settings.hover == Some(SettingsPart::PanelButton(action));
         if hovered {
-            frame.rect_clipped(rect, p.hover, RADIUS_ROW, clip);
+            frame.rect_clipped(rect, RADIUS_ROW, p.hover, clip);
         }
         let color = if hovered { p.text } else { p.text_muted };
         let (at, clip) = (center(rect), rect.intersect(clip));
@@ -217,7 +217,7 @@ fn draw_multi_workspace_row(app: &App, frame: &mut Frame<'_>, layout: &PanelsLay
     if row.bottom() < clip.y || row.y > clip.bottom() {
         return;
     }
-    let p = app.palette;
+    let p = &*app.palette;
     ui_text(
         frame,
         app,
@@ -241,7 +241,7 @@ fn draw_multi_workspace_row(app: &App, frame: &mut Frame<'_>, layout: &PanelsLay
 }
 
 fn draw_width_row(app: &App, frame: &mut Frame<'_>, layout: &PanelsLayout, clip: Rect) {
-    let p = app.palette;
+    let p = &*app.palette;
     let row = layout.width;
     if row.bottom() < clip.y || row.y > clip.bottom() {
         return;
@@ -261,7 +261,7 @@ fn draw_width_row(app: &App, frame: &mut Frame<'_>, layout: &PanelsLayout, clip:
         - SETTINGS_INSET
         - 2.0 * (26.0 + 4.0)
         - 8.0
-        - frame.measure(FontKind::Ui, app.fonts.ui, &text);
+        - frame.measure(Font::ui(app.fonts.ui), &text);
     ui_text(frame, app, text_x, row, &text, p.text_muted, clip);
 
     for (rect, action) in [
@@ -270,7 +270,7 @@ fn draw_width_row(app: &App, frame: &mut Frame<'_>, layout: &PanelsLayout, clip:
     ] {
         let hovered = app.settings.hover == Some(SettingsPart::PanelButton(action));
         if hovered {
-            frame.rect_clipped(rect, p.hover, RADIUS_ROW, clip);
+            frame.rect_clipped(rect, RADIUS_ROW, p.hover, clip);
         }
         let color = if hovered { p.text } else { p.text_muted };
         let (x, y) = center(rect);

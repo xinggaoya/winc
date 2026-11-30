@@ -183,15 +183,18 @@ impl App {
             message.push_str(&t!("workspace-replace-all-stale", stale = stale));
         }
 
-        if let Some(first) = failed.first() {
-            message.push_str(&t!(
-                "workspace-replace-all-failed",
-                count = failed.len(),
-                error = first.as_str()
-            ));
+        // 部分文件未能写入时在右上角提示，状态栏的消息容易错过。
+        match failed.first() {
+            Some(first) => {
+                message.push_str(&t!(
+                    "workspace-replace-all-failed",
+                    count = failed.len(),
+                    error = first.as_str()
+                ));
+                self.notify(NoticeKind::Warning, message);
+            }
+            None => self.flash(message),
         }
-
-        self.flash(message);
         self.run_global_search();
     }
 
@@ -215,37 +218,6 @@ impl App {
                 .map_err(str::to_owned),
             None => replace_in_file(path, query, replacement, matches).map(|n| (n, false)),
         }
-    }
-
-    /// 返回路径为 `path` 的已打开文档；尚未读取的不算，它的内容以磁盘为准。
-    fn document_at(&mut self, path: &Path) -> Option<&mut Document> {
-        self.editor
-            .documents
-            .iter_mut()
-            .find(|d| d.path.as_deref() == Some(path) && !d.is_pending())
-    }
-
-    /// 返回有未保存修改的文档的路径和当前内容（rope 共享持有，不复制），项目搜索据此按内存中的
-    /// 内容搜索这些文件。
-    ///
-    /// 未命名的文档不在其中。
-    pub(in crate::app) fn dirty_ropes(&self) -> Vec<(PathBuf, ropey::Rope)> {
-        self.editor
-            .documents
-            .iter()
-            .filter(|d| d.is_dirty())
-            .filter_map(|d| Some((d.path.clone()?, d.text().rope()?.clone())))
-            .collect()
-    }
-
-    /// 返回路径为 `path`、有未保存修改的文档的当前内容；没有这样的文档时返回 `None`。
-    pub(super) fn dirty_rope(&self, path: &Path) -> Option<ropey::Rope> {
-        self.editor
-            .documents
-            .iter()
-            .find(|d| d.path.as_deref() == Some(path))
-            .filter(|d| d.is_dirty())
-            .and_then(|d| d.text().rope().cloned())
     }
 
     /// 替换第 `index` 个结果行：目录行替换其中各个文件剩余的全部匹配，文件行替换该文件中剩余的
@@ -315,7 +287,7 @@ impl App {
         }
 
         // 只重新搜索这一个文件，避免结果列表被整个清空再重建。
-        let rope = self.dirty_rope(&path);
+        let rope = self.result_rope(&path);
         self.panels.global.engine.refresh_file(&path, rope.as_ref());
     }
 
