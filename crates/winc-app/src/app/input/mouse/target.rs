@@ -165,7 +165,13 @@ impl App {
         if self.browser_page().is_some() {
             controls.push(l.browser);
         }
-        if self.editor.active().is_some_and(|doc| doc.terminal) {
+        // 「移至面板」按钮：终端标签与日志标签共用同一个位置，两种都要按客户区处理，
+        // 否则 Windows 上点击被系统当成拖动窗口，按钮点不动。
+        if self
+            .editor
+            .active()
+            .is_some_and(|doc| doc.terminal || doc.log.is_some())
+        {
             controls.push(l.terminal_return);
         }
         controls

@@ -235,6 +235,38 @@ fn caption_controls_cover_top_bar_targets() {
     verify(&app);
 }
 
+/// 日志标签的「移至面板」按钮在顶栏里，与终端标签的按钮共用同一个位置：两者都要登记为客户区，
+/// 否则 Windows 上点击被系统当成拖动窗口，按钮点不动。
+#[test]
+fn the_log_return_button_is_clickable_in_the_top_bar() {
+    let mut app = document();
+    app.editor.show_log("Git 日志");
+    app.relayout();
+    paint(&mut app);
+    let button = app.layout.terminal_return;
+    assert!(
+        button.w > 0.0 && button.h > 0.0,
+        "日志标签没有「移至面板」按钮"
+    );
+    let at = (button.x + button.w / 2.0, button.y + button.h / 2.0);
+    // 按钮按客户区处理：系统命中测试不再把它当成标题栏空白处。
+    assert!(
+        app.caption_controls()
+            .iter()
+            .any(|r| r.contains(at.0, at.1)),
+        "「移至面板」按钮没有按客户区处理"
+    );
+    assert!(
+        app.touch_window_at(at.0, at.1).is_none(),
+        "「移至面板」按钮被当成顶栏空白处"
+    );
+    // 点它：日志移到底部的面板里。
+    click(&mut app, at);
+    assert!(app.git.panel.docked, "日志没有移回面板");
+    assert!(app.git_panel_shown(), "面板没有显示出来");
+    verify_caption_controls(&app);
+}
+
 #[test]
 fn touch_scrolls_by_logical_pixels_without_moving_the_selection() {
     let mut app = document();
