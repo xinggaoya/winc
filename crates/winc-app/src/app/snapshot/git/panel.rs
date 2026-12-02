@@ -33,7 +33,13 @@ fn the_log_opens_in_a_panel_below_the_editor() {
     assert_eq!(app.focus, Focus::GitPanel);
     let (panel, editor, sidebar) = (app.layout.git_panel, app.layout.editor, app.layout.sidebar);
     assert!(panel.h > 0.0 && editor.bottom() < panel.y && sidebar.bottom() < panel.y);
-    assert_eq!((panel.x, panel.right()), (sidebar.x, editor.right()));
+    // 面板铺满窗口宽度：左栏、编辑区和右栏都在它上面。
+    assert_eq!(panel.x, crate::theme::ISLAND_MARGIN);
+    assert_eq!(
+        panel.right(),
+        app.layout.window.right() - crate::theme::ISLAND_MARGIN
+    );
+    assert!(app.layout.right.bottom() <= panel.y, "右栏伸到了面板里面");
     assert_eq!(panel.bottom(), app.layout.status.y);
     assert!(!app.editor.documents.iter().any(|d| d.log.is_some()));
     let view = app.log_view().unwrap();
