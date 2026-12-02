@@ -5,6 +5,7 @@
 
 use super::*;
 
+#[cfg(windows)]
 use std::sync::atomic::{AtomicU32, Ordering};
 
 /// 什么也不做的「辅助进程」：Unix 上是 `/usr/bin/true`，Windows 上是一个等着退出的批处理文件。
