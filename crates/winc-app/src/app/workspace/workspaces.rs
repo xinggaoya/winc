@@ -94,13 +94,18 @@ impl App {
     /// 后台的结果按文档编号送回：文档在后台工作区里时，结果要送到那个工作区去，
     /// 不然那个工作区的标签不跟着更新（见 [`App::with_workspace_document`]）。
     ///
-    /// 当前工作区的现场在窗口里（`self.editor`），不在它的格子里：格子里的那份是切换时
-    /// 换下来的旧现场，不能当真。
+    /// 文档可能在编辑区的标签里，也可能停在 Git 面板里（日志标签）；两者都是工作区自己的
+    /// （`GitPanel::doc` 一并查找）。当前工作区的现场在窗口里（`self.editor`、`self.git`），
+    /// 不在它的格子里：格子里的那份是切换时换下来的旧现场，不能当真。
     pub(in crate::app) fn document_workspace(&self, id: DocumentId) -> Option<usize> {
         let active = self.workspaces.active;
+        let has = |index: usize| {
+            let slot = &self.workspaces.slots[index];
+            slot.git.panel.doc(&slot.editor, id).is_some()
+        };
         (0..self.workspaces.slots.len())
             .filter(|&index| index != active)
-            .find(|&index| self.workspaces.slots[index].editor.document(id).is_some())
+            .find(|&index| has(index))
     }
 
     /// 把文档 `id` 所在的工作区临时换进窗口，处理完换回去。
@@ -117,7 +122,7 @@ impl App {
     ) -> Option<T> {
         match self.document_workspace(id) {
             Some(index) => Some(self.borrow_workspace(index, f)),
-            None if self.editor.document(id).is_some() => Some(f(self)),
+            None if self.git.panel.doc(&self.editor, id).is_some() => Some(f(self)),
             None => None,
         }
     }

@@ -753,35 +753,27 @@ impl App {
     pub(super) fn poll_rediffs(&mut self) {
         while let Ok(done) = self.diff.rediff.results.1.try_recv() {
             self.diff.rediff.running.remove(&done.id);
-            // 文档可能在后台工作区里：结果要送到那个工作区去，不然后台比较好的差异没人用，
-            // 切回那个工作区时还是旧的内容。
+            // 文档可能在后台工作区里：结果要送到那个工作区去。
             self.with_workspace_document(done.id, |app| {
-                app.apply_rediff(done);
+                // 「未提交的更改」中一段的差异只在换进标签时才挂在文档上，平时按文件找到那一段。
+                let in_tab = (app.editor.document(done.id)).is_some_and(|d| d.diff.is_some());
+                let view = if in_tab {
+                    (app.editor.document_mut(done.id)).and_then(|d| d.diff.as_deref_mut())
+                } else {
+                    app.combined_view_mut(done.id, &done.path, &done.old)
+                };
+                let Some(view) = view else { return };
+                // 比较期间左侧已变化（`HEAD` 变化、标签内容被替换），或已应用更新的结果时，丢弃该结果。
+                if view.source.is_some_and(|s| s >= done.revision) || view.old.text != done.old {
+                    return;
+                }
+                view.apply(done.new, done.compared);
+                view.source = Some(done.revision);
+                view.new.title = worktree_title(done.dirty).to_owned();
+                app.clamp_scroll();
+                app.request_redraw();
             });
         }
-    }
-
-    /// 把后台比较好的差异应用到文档 `done.id` 上。
-    fn apply_rediff(&mut self, done: Rediffed) {
-        // 「未提交的更改」中一段的差异只在换进标签时才挂在文档上，平时按文件找到那一段。
-        let in_tab = (self.editor.document(done.id)).is_some_and(|d| d.diff.is_some());
-        let view = if in_tab {
-            (self.editor.document_mut(done.id)).and_then(|d| d.diff.as_deref_mut())
-        } else {
-            self.combined_view_mut(done.id, &done.path, &done.old)
-        };
-        let Some(view) = view else {
-            return;
-        };
-        // 比较期间左侧已变化（`HEAD` 变化、标签内容被替换），或已应用更新的结果时，丢弃该结果。
-        if view.source.is_some_and(|s| s >= done.revision) || view.old.text != done.old {
-            return;
-        }
-        view.apply(done.new, done.compared);
-        view.source = Some(done.revision);
-        view.new.title = worktree_title(done.dirty).to_owned();
-        self.clamp_scroll();
-        self.request_redraw();
     }
 
     /// 用左侧内容替换右侧第 `hunk` 段改动。
