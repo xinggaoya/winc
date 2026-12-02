@@ -421,3 +421,49 @@ fn commit_rows_draw_line_counts_and_swap_on_hover_or_narrow_sidebar() {
 
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// Git 面板铺满窗口宽度：左栏、编辑区和右栏都在它上面，三栏的底边与面板的上沿对齐，
+/// 面板不伸到右栏里面，两者不重叠。
+#[test]
+fn the_git_panel_spans_the_window_and_the_right_column_ends_above_it() {
+    let dir = sample_folder("git-panel-width");
+    let mut app = app_with(&dir, false);
+    app.settings_toggle(crate::layout::Setting::GitModule);
+    let root = app.editor.root().unwrap().to_path_buf();
+    app.git.root = Some(root);
+    app.config.git_log_placement = Some(winc_config::LogPlacement::Panel);
+    app.git.panel.docked = true;
+    app.git_show_log();
+    paint(&mut app);
+    assert!(app.git_panel_shown(), "Git 面板没有显示出来");
+
+    let (panel, right) = (app.layout.git_panel, app.layout.right);
+    // 面板铺满窗口宽度，两侧各留窗口的留白。
+    assert_eq!(panel.x, crate::theme::ISLAND_MARGIN);
+    assert_eq!(
+        panel.right(),
+        app.layout.window.right() - crate::theme::ISLAND_MARGIN
+    );
+    // 右栏在面板上方收住，不伸到面板里面。
+    assert!(
+        right.bottom() <= panel.y,
+        "右栏伸到了面板里面：{right:?} {panel:?}"
+    );
+    for slot in &app.layout.right_panels[..app.layout.right_count] {
+        assert!(
+            slot.card.bottom() <= panel.y,
+            "右栏里的面板伸到了 Git 面板里面：{slot:?}"
+        );
+    }
+    // 三栏的底边齐平，都在面板上方。
+    assert_eq!(right.bottom(), app.layout.sidebar.bottom());
+    assert_eq!(right.bottom(), app.layout.editor.bottom());
+    // 提交视图按变矮的右栏排版，内容不越过面板的上沿。
+    let commit = app.commit_card();
+    assert!(
+        commit.bottom() <= panel.y,
+        "提交视图伸到了 Git 面板里面：{commit:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

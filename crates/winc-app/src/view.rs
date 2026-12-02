@@ -184,12 +184,16 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) {
         round_editor_corners(app, frame);
     }
     terminal::draw_terminal(app, frame);
-    // 最大化的 Git 面板盖在侧栏和编辑区上面：两者的圆角先修整好，面板再画在上面。
+    // 最大化的 Git 面板盖在侧栏、编辑区和右栏上面：三者的圆角先修整好，面板再画在上面。
     let git_full = app.git.panel.full && app.git_panel_shown();
     if git_full {
         round_editor_corners(app, frame);
         if layout.sidebar.right() > 0.0 {
             frame.round_surface_corners(layout.sidebar, RADIUS_ISLAND, app.palette.frame_bg);
+        }
+        // 右栏收起时整张卡片在窗口外面，不画。
+        if layout.right.x < layout.window.right() {
+            frame.round_surface_corners(layout.right, RADIUS_ISLAND, app.palette.frame_bg);
         }
     }
     git::panel::draw_git_panel(app, frame);

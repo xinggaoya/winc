@@ -12,7 +12,8 @@ use winc_editor::{Document, DocumentId, Editor};
 
 use crate::app::scroll::set_scroll_line;
 use crate::app::{App, Clock, Focus};
-use crate::theme::ISLAND_GAP;
+use crate::layout::{MAX_PANELS, panel_slots};
+use crate::theme::{ISLAND_GAP, ISLAND_MARGIN, TOP_BAR_END};
 
 /// 面板标题行的高度（逻辑像素）：与终端面板的标题行相同，容纳 24 像素高的按钮。
 pub(crate) const PANEL_HEADER: f32 = 32.0;
@@ -514,9 +515,9 @@ impl App {
         self.request_redraw();
     }
 
-    /// 排版时放置面板：占窗口底部的整个宽度（侧栏和编辑区下方），侧栏和编辑区随之变矮；最大化
-    /// 时铺满顶栏以下的部分，盖在侧栏和编辑区上面。编辑区放不下最矮的面板时不显示。显示、隐藏的
-    /// 过渡中面板整个从状态栏后面滑上来、滑下去，侧栏和编辑区随露出的高度伸缩。
+    /// 排版时放置面板：占窗口底部的整个宽度（左栏、编辑区和右栏下方），三栏随之变矮；最大化
+    /// 时铺满顶栏以下的部分，盖在三栏上面。编辑区放不下最矮的面板时不显示。显示、隐藏的
+    /// 过渡中面板整个从状态栏后面滑上来、滑下去，各栏随露出的高度伸缩。
     ///
     /// 在排好侧栏和编辑区之后、放置终端面板之前调用：终端面板从变矮的编辑区中划出。
     pub(in crate::app) fn place_git_panel(&mut self) {
@@ -527,14 +528,16 @@ impl App {
         };
         let full = self.git.panel.full;
         let height = self.git.panel.height.unwrap_or(DEFAULT_HEIGHT);
+        let (_, right_panels) = self.columns();
         let l = &mut self.layout;
         l.git_panel = Rect::default();
         l.git_divider = Rect::default();
         if !shown {
             return;
         }
-        // 与左栏、编辑区的卡片对齐：本仓库的右栏在编辑区右边，面板不伸到那里。
-        let (left, right) = (l.sidebar.x, l.editor.right());
+        // 面板铺满窗口宽度：左栏、编辑区和右栏都在它上面，三栏的底边与面板的上沿对齐，
+        // 面板不伸到右栏里面，两者不重叠。
+        let (left, right) = (ISLAND_MARGIN, l.window.right() - ISLAND_MARGIN);
         let bottom = l.editor.bottom();
         if full {
             let top = l.top_bar.bottom();
@@ -554,9 +557,14 @@ impl App {
             &mut l.sidebar,
             &mut l.tree,
             &mut l.splitter,
+            &mut l.right,
+            &mut l.right_splitter,
         ] {
             rect.h = (rect.h - cut).max(0.0);
         }
+        // 右栏里的面板按变矮的右栏重排：面板下面不再有右栏的内容。
+        l.right_panels = panel_slots(l.right, TOP_BAR_END, &right_panels);
+        l.right_count = right_panels.len().min(MAX_PANELS);
         l.git_panel = Rect::new(left, bottom - cut + ISLAND_GAP, right - left, h);
         // 过渡中上沿不能拖。
         if share >= 1.0 {
