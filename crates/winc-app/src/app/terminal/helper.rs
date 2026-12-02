@@ -927,13 +927,70 @@ impl App {
         }
     }
 
+    /// 终端标签 `id` 在哪个后台工作区里；当前窗口里的返回 `None`。
+    ///
+    /// 辅助进程由窗口共用：它的帧按终端编号送来，编号在后台工作区的就送到那个工作区去
+    /// （见 [`Self::terminal_message`]）。
+    pub(in crate::app) fn terminal_tab_workspace(&self, id: u16) -> Option<usize> {
+        (0..self.workspaces.slots.len())
+            .find(|&index| self.workspaces.slots[index].terminal.has_tab(id))
+    }
+
+    /// 把后台工作区 `index` 的终端面板临时换进窗口，处理完换回去。
+    ///
+    /// 面板是各个工作区自己的，辅助进程却是窗口共用的：它的消息要按终端编号送到各个工作区去。
+    /// 处理完把攒着的额度发出去：后台的屏幕不画出来，里面的程序还在跑，辅助进程要能继续发帧。
+    fn with_workspace_terminal<T>(&mut self, index: usize, f: impl FnOnce(&mut App) -> T) -> T {
+        let mut panel = std::mem::take(&mut self.workspaces.slots[index].terminal);
+        std::mem::swap(&mut panel, &mut self.terminal);
+        let result = f(self);
+        if let Some(client) = &self.terminal_client {
+            self.terminal.send_credits(client);
+        }
+        std::mem::swap(&mut panel, &mut self.terminal);
+        self.workspaces.slots[index].terminal = panel;
+        result
+    }
+
+    /// 给窗口里正在用的终端发额度：辅助进程发过一帧以后要等新的额度才发下一帧。
+    ///
+    /// 切走工作区时用：额度跟着现场收进格子就没人发了，辅助进程不再发帧，那个工作区的终端
+    /// 在后台停住，切回来时画面是旧的。
+    pub(in crate::app) fn grant_terminal_credit(&mut self) {
+        let Some(client) = &self.terminal_client else {
+            return;
+        };
+        self.terminal.send_credits(client);
+    }
+
     /// 处理辅助进程发来的一条消息。
     pub(in crate::app) fn terminal_message(&mut self, message: FromHelper) {
+        self.terminal_message_in(message, None);
+    }
+
+    /// 处理辅助进程发来的一条消息。
+    ///
+    /// `owner` 是这条消息说的终端所在的工作区：`None` 是窗口里正在用的那个，其余是后台工作区
+    /// （下标）。后台工作区的终端画面不画出来，但程序还在跑：它的帧要收下，屏幕才不是旧的；
+    /// 窗口里的事（剪贴板、提示、响铃、焦点）不做——用户看不见那个终端。
+    fn terminal_message_in(&mut self, message: FromHelper, owner: Option<usize>) {
+        // 辅助进程由窗口共用，这条消息说的是哪个工作区里的终端，就送到哪个工作区去。
+        // 不然它停在旧画面上：辅助进程发过一帧就等新的额度，帧被丢掉以后额度也没了，
+        // 切回去时终端整个卡住。
+        if let Some(id) = message_tab(&message)
+            && !self.terminal.has_tab(id)
+            && let Some(index) = self.terminal_tab_workspace(id)
+        {
+            self.with_workspace_terminal(index, |app| {
+                app.terminal_message_in(message, Some(index));
+            });
+            return;
+        }
         // 不在用的一栏的标签：把那一栏临时换进来处理，处理完它可能空了。
         if let Some(at) = message_tab(&message).and_then(|id| self.terminal.group_of(id))
             && at != self.terminal.group_at
         {
-            self.with_terminal_group(at, |app| app.terminal_message(message));
+            self.with_terminal_group(at, |app| app.terminal_message_in(message, owner));
             self.tidy_terminal_groups();
             return;
         }
@@ -1040,8 +1097,12 @@ impl App {
                     }
                 }
                 // 只接受正在看的标签写剪贴板：看不见的标签里的输出不能在用户不知情时改写它。
+                // 后台工作区的终端更是看不见：它写剪贴板的事不做。
                 Event::Clipboard(text) => {
-                    if t.group_shown(t.group_at) && t.index_of(id) == Some(t.active) {
+                    if owner.is_none()
+                        && t.group_shown(t.group_at)
+                        && t.index_of(id) == Some(t.active)
+                    {
                         self.set_clipboard(text, false);
                     }
                 }
@@ -1051,22 +1112,39 @@ impl App {
                     }
                 }
                 Event::Cwd(path) => {
-                    if let Some(path) = local_cwd(self.editor.root(), path)
+                    // 后台工作区的终端按它自己的目录折算路径（远端主机、发行版里的路径）。
+                    let root = match owner {
+                        Some(index) => self
+                            .workspaces
+                            .slots
+                            .get(index)
+                            .map(|slot| slot.folder.as_path()),
+                        None => self.editor.root(),
+                    };
+                    if let Some(path) = local_cwd(root, path)
                         && let Some(tab) = t.by_id(id)
                     {
                         tab.cwd = path;
                     }
                 }
-                Event::Bell => self.terminal_alert(id, None),
+                Event::Bell => {
+                    // 后台工作区的终端：用户看不见它，不响铃。
+                    if owner.is_none() {
+                        self.terminal_alert(id, None);
+                    }
+                }
                 Event::Notify { title, body } => {
-                    let message = match (title.is_empty(), body.is_empty()) {
-                        (false, false) => {
-                            winc_i18n::t!("terminal-notification", title = title, body = body)
-                        }
-                        (true, _) => body,
-                        (false, true) => title,
-                    };
-                    self.terminal_alert(id, Some(message));
+                    // 后台工作区的终端：用户看不见它，不提示。
+                    if owner.is_none() {
+                        let message = match (title.is_empty(), body.is_empty()) {
+                            (false, false) => {
+                                winc_i18n::t!("terminal-notification", title = title, body = body)
+                            }
+                            (true, _) => body,
+                            (false, true) => title,
+                        };
+                        self.terminal_alert(id, Some(message));
+                    }
                 }
                 // 命令边界由辅助进程切成块再发（`Blocks`）。
                 Event::Command(_) => {}
@@ -1082,6 +1160,18 @@ impl App {
                 }
             }
             FromHelper::Exited { tab: id, code } => {
+                if owner.is_some() {
+                    // 后台工作区：只记下它退出了（切回去时看得到退出码），窗口里的事不做：
+                    // 提示、关标签、跑运行配置都要动窗口。
+                    let t = &mut self.terminal;
+                    if let Some(tab) = t.by_id(id) {
+                        tab.ended = Some(TabEnd::Exited(code));
+                        if tab.run.is_some() {
+                            tab.unseen = Some(code != 0);
+                        }
+                    }
+                    return;
+                }
                 let mut again = None;
                 self.run_tab_exited(id, code);
                 let t = &mut self.terminal;
@@ -1106,12 +1196,18 @@ impl App {
             }
             FromHelper::Disconnected { tab: id } => {
                 // 面板保存、在看别的标签时看不到标签栏上的说明：提示一声，标签上留红点。
-                let seen = t.group_shown(t.group_at) && t.index_of(id) == Some(t.active);
+                // 后台工作区的终端不在眼前：算作没看见，留红点，不提示。
+                let seen = owner.is_none()
+                    && t.group_shown(t.group_at)
+                    && t.index_of(id) == Some(t.active);
                 if let Some(tab) = t.by_id(id) {
                     tab.ended = Some(TabEnd::Disconnected);
                     if !seen {
                         tab.unseen = Some(true);
                     }
+                }
+                if owner.is_some() {
+                    return;
                 }
                 let message = (!seen).then(|| winc_i18n::t!("terminal-disconnected").to_string());
                 self.terminal_alert(id, message);
@@ -1122,6 +1218,10 @@ impl App {
                 program,
                 error,
             } => {
+                // 后台工作区：这个终端起不来是刚才的事，窗口里的提示不做。
+                if owner.is_some() {
+                    return;
+                }
                 let message = match reason {
                     winc_pty::protocol::StartFailure::NotFound => {
                         winc_i18n::t!("terminal-start-not-found", program = program)

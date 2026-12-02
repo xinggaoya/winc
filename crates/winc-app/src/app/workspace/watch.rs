@@ -494,7 +494,6 @@ impl App {
         let mut rereads = Vec::new();
         let mut reencoded = Vec::new();
         let mut taken = Vec::new();
-        let active = self.editor.active().map(|d| d.id);
 
         while let Ok((id, ticket, back)) = self.disk.rereads.results.1.try_recv() {
             let tickets = match back {
@@ -504,54 +503,20 @@ impl App {
             if !tickets.redeem(&id, ticket) || self.disk.saves.running.contains(&id) {
                 continue;
             }
-            let Some(doc) = self.editor.document_mut(id) else {
+            // 文档可能在后台工作区里：结果要送到那个工作区去，不然后台读到的内容没人换入，
+            // 切回那个工作区时还是旧的内容。
+            let Some(outcome) = self.with_workspace_document(id, |app| {
+                app.apply_disk_back(id, back, &mut rereads, &mut reencoded, &mut taken)
+            }) else {
                 continue;
             };
-            let read = match back {
-                DiskBack::Checked(metadata) => {
-                    match doc.check_disk_with(metadata.as_ref()) {
-                        DiskSync::Reread(reread) => rereads.push((id, reread)),
-                        DiskSync::Done(DiskChange::Reloaded) => {
-                            report.reloaded.push(doc.name().into_owned());
-                        }
-                        DiskSync::Done(DiskChange::Conflict) => {
-                            report.marked = true;
-                            if active != Some(id) {
-                                report.conflicts.push(doc.name().into_owned());
-                            }
-                        }
-                        DiskSync::Done(_) => {}
-                    }
-                    continue;
-                }
-                DiskBack::Read(read) => read,
-                DiskBack::Reencoded(read) => {
-                    reencoded.push((id, read));
-                    continue;
-                }
-                DiskBack::Taken(read) => {
-                    taken.push((id, read));
-                    continue;
-                }
-            };
-            if !read.applies_to(doc) {
-                recheck.extend(doc.path.clone());
+            let Some((outcome, path)) = outcome else {
                 continue;
-            }
-            // 光标在最后一行且没有选区时，文件末尾追加内容后光标跟随到新的末尾（跟随日志）；
-            // 光标在其他位置时不移动。
-            let at_end = doc.selection.is_empty()
-                && doc.text().line_of(doc.selection.head) + 1 == doc.text().line_count();
-            match doc.apply_reread(read) {
-                Ok(DiskChange::Reloaded) => report.reloaded.push(doc.name().into_owned()),
-                Ok(DiskChange::Appended) => {
-                    report.changed = true;
-                    if at_end {
-                        doc.selection = Selection::point(doc.text().end_pos());
-                        report.follow |= active == Some(id);
-                    }
-                }
-                _ => {}
+            };
+            report.merge(outcome);
+            // 需要再检查一次磁盘的：路径记下来，换回窗口后统一处理。
+            if let Some(path) = path {
+                recheck.push(path);
             }
         }
 
@@ -570,8 +535,72 @@ impl App {
         }
         self.report_disk(report);
         if !recheck.is_empty() {
-            self.sync_documents(|path| recheck.iter().any(|p| p == path));
+            self.sync_documents(|path| recheck.iter().any(|p| *p == path));
         }
+    }
+
+    /// 把后台检查、重读的结果换入文档 `id`；文档不在窗口里时返回 `None`。
+    ///
+    /// 结果按文档编号送回，文档在后台工作区里时（见 [`App::with_workspace_document`]）它被换进
+    /// 窗口处理，处理完换回去。
+    fn apply_disk_back(
+        &mut self,
+        id: DocumentId,
+        back: DiskBack,
+        rereads: &mut Vec<(DocumentId, winc_editor::Reread)>,
+        reencoded: &mut Vec<(DocumentId, EncodingRead)>,
+        taken: &mut Vec<(DocumentId, DiskTaken)>,
+    ) -> Option<(DiskReport, Option<PathBuf>)> {
+        let mut report = DiskReport::default();
+        let active = self.editor.active().map(|d| d.id);
+        let doc = self.editor.document_mut(id)?;
+        let read = match back {
+            DiskBack::Checked(metadata) => {
+                match doc.check_disk_with(metadata.as_ref()) {
+                    DiskSync::Reread(reread) => rereads.push((id, reread)),
+                    DiskSync::Done(DiskChange::Reloaded) => {
+                        report.reloaded.push(doc.name().into_owned());
+                    }
+                    DiskSync::Done(DiskChange::Conflict) => {
+                        report.marked = true;
+                        if active != Some(id) {
+                            report.conflicts.push(doc.name().into_owned());
+                        }
+                    }
+                    DiskSync::Done(_) => {}
+                }
+                return Some((report, None));
+            }
+            DiskBack::Read(read) => read,
+            DiskBack::Reencoded(read) => {
+                reencoded.push((id, read));
+                return Some((report, None));
+            }
+            DiskBack::Taken(read) => {
+                taken.push((id, read));
+                return Some((report, None));
+            }
+        };
+        if !read.applies_to(doc) {
+            // 需要再检查一次磁盘：路径记下来，换回窗口后统一处理。
+            return Some((report, doc.path.clone()));
+        }
+        // 光标在最后一行且没有选区时，文件末尾追加内容后光标跟随到新的末尾（跟随日志）；
+        // 光标在其他位置时不移动。
+        let at_end = doc.selection.is_empty()
+            && doc.text().line_of(doc.selection.head) + 1 == doc.text().line_count();
+        match doc.apply_reread(read) {
+            Ok(DiskChange::Reloaded) => report.reloaded.push(doc.name().into_owned()),
+            Ok(DiskChange::Appended) => {
+                report.changed = true;
+                if at_end {
+                    doc.selection = Selection::point(doc.text().end_pos());
+                    report.follow |= active == Some(id);
+                }
+            }
+            _ => {}
+        }
+        Some((report, None))
     }
 
     /// 按 `report` 重画、跟随到末尾，并提示重新加载或冲突的文档。
@@ -617,4 +646,15 @@ struct DiskReport {
     changed: bool,
     /// 当前文档的光标跟随到了新的末尾。
     follow: bool,
+}
+
+impl DiskReport {
+    /// 把另一个报告里的内容并进来：多个工作区的文档分别报告，合起来才是这一轮的。
+    fn merge(&mut self, other: DiskReport) {
+        self.reloaded.extend(other.reloaded);
+        self.conflicts.extend(other.conflicts);
+        self.marked |= other.marked;
+        self.changed |= other.changed;
+        self.follow |= other.follow;
+    }
 }

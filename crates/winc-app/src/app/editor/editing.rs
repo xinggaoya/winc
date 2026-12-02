@@ -168,25 +168,35 @@ impl App {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        let active = self.editor.active().map(|d| d.id);
-        let mut changed = false;
         for (id, result) in results {
-            let Some(doc) = self.editor.documents.iter_mut().find(|d| d.id == id) else {
+            // 文档可能在后台工作区里：结果要送到那个工作区去，不然后台折好的行没人用，
+            // 切回那个工作区时还要重新折一遍。
+            let Some(changed) =
+                self.with_workspace_document(id, |app| app.finish_wrap_result(id, result))
+            else {
                 continue;
             };
-            let place = TopRow::of(doc);
-            if doc.finish_wrap(result) {
-                place.restore(doc, true);
-                changed |= Some(id) == active;
+            if changed {
+                self.scroll.glide = None;
+                self.caches.sticky_cache = None;
+                self.motion.fold_motion = None;
+                self.clamp_scroll();
+                self.request_redraw();
             }
         }
-        if changed {
-            self.scroll.glide = None;
-            self.caches.sticky_cache = None;
-            self.motion.fold_motion = None;
-            self.clamp_scroll();
-            self.request_redraw();
+    }
+
+    /// 采用文档 `id` 的断行结果；文档不在窗口里时返回 `false`。
+    fn finish_wrap_result(&mut self, id: DocumentId, result: winc_editor::WrapResult) -> bool {
+        let Some(doc) = self.editor.documents.iter_mut().find(|d| d.id == id) else {
+            return false;
+        };
+        let place = TopRow::of(doc);
+        if !doc.finish_wrap(result) {
+            return false;
         }
+        place.restore(doc, true);
+        self.editor.active().map(|d| d.id) == Some(id)
     }
 
     /// 处理自动换行开关的变化：重新断行，视图顶部的文本行保持不动，并在状态栏提示结果。

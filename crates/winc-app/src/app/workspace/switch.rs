@@ -20,19 +20,58 @@ pub(in crate::app) fn swap_slot(app: &mut App, index: usize) {
     let Some(slot) = workspaces.slots.get_mut(index) else {
         return;
     };
-    std::mem::swap(&mut slot.editor, editor);
-    std::mem::swap(&mut slot.git, git);
-    std::mem::swap(&mut slot.terminal, terminal);
-    std::mem::swap(&mut slot.run, run);
-    std::mem::swap(&mut slot.tree, &mut panels.tree);
-    std::mem::swap(&mut slot.global, &mut panels.global);
-    std::mem::swap(&mut slot.outline, &mut panels.outline);
+    swap_scene(
+        &mut slot.editor,
+        editor,
+        &mut slot.git,
+        git,
+        &mut slot.terminal,
+        terminal,
+        &mut slot.run,
+        run,
+        &mut slot.tree,
+        &mut panels.tree,
+        &mut slot.global,
+        &mut panels.global,
+        &mut slot.outline,
+        &mut panels.outline,
+    );
     // 名字跟着现场一起收进格子：用户给这一组起了名字时，标签上显示的是新名字。
     if let Some(workspace) = slot.editor.workspace.as_ref() {
         slot.name = workspace.name.clone();
         slot.label = workspace.label().to_owned();
         slot.host = workspace.host().cloned();
     }
+}
+
+/// 把工作区的一份现场与窗口里的对调。
+///
+/// 现场有七样：编辑器、Git、终端、运行配置、文件树、全局搜索、大纲。少了哪一样，它就不跟着
+/// 工作区走了：切回那个工作区时它还是上一个工作区的样子。
+#[allow(clippy::too_many_arguments)]
+pub(in crate::app) fn swap_scene(
+    editor: &mut Editor,
+    other_editor: &mut Editor,
+    git: &mut git::GitState,
+    other_git: &mut git::GitState,
+    terminal: &mut terminal::TerminalPanel,
+    other_terminal: &mut terminal::TerminalPanel,
+    run: &mut terminal::run::RunConfigs,
+    other_run: &mut terminal::run::RunConfigs,
+    tree: &mut workspace::tree::TreeState,
+    other_tree: &mut workspace::tree::TreeState,
+    global: &mut GlobalSearch,
+    other_global: &mut GlobalSearch,
+    outline: &mut OutlineState,
+    other_outline: &mut OutlineState,
+) {
+    std::mem::swap(editor, other_editor);
+    std::mem::swap(git, other_git);
+    std::mem::swap(terminal, other_terminal);
+    std::mem::swap(run, other_run);
+    std::mem::swap(tree, other_tree);
+    std::mem::swap(global, other_global);
+    std::mem::swap(outline, other_outline);
 }
 
 impl App {
@@ -110,7 +149,13 @@ impl App {
         self.reset_folder_views();
         self.focus = Focus::Editor;
         // 目录变了：监视程序和 Git 的仓库跟着换。
+        let git_root = self.git.root.clone();
         self.watch_folder();
+        // 仓库没换时 [`App::git_set_root`] 不会刷新：切回的工作区离开期间仓库可能变了
+        // （别的工具提交过、切过分支），状态要重新读一次，不然要手动刷新才看得到。
+        if self.git.root == git_root {
+            self.git_refresh();
+        }
         self.update_window_title();
         self.relayout();
         self.sync_terminal();
@@ -189,6 +234,9 @@ impl App {
         if active >= self.workspaces.slots.len() {
             return;
         }
+        // 收进格子之前把额度发出去：辅助进程发过一帧就等新的额度，额度留在格子里就没人发了，
+        // 那个工作区的终端在后台停住。
+        self.grant_terminal_credit();
         swap_slot(self, active);
     }
 

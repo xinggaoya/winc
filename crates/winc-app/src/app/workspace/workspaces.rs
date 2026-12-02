@@ -89,6 +89,106 @@ impl App {
         ids
     }
 
+    /// 文档 `id` 在哪个后台工作区里；当前工作区里的返回 `None`。
+    ///
+    /// 后台的结果按文档编号送回：文档在后台工作区里时，结果要送到那个工作区去，
+    /// 不然那个工作区的标签不跟着更新（见 [`App::with_workspace_document`]）。
+    ///
+    /// 当前工作区的现场在窗口里（`self.editor`），不在它的格子里：格子里的那份是切换时
+    /// 换下来的旧现场，不能当真。
+    pub(in crate::app) fn document_workspace(&self, id: DocumentId) -> Option<usize> {
+        let active = self.workspaces.active;
+        (0..self.workspaces.slots.len())
+            .filter(|&index| index != active)
+            .find(|&index| self.workspaces.slots[index].editor.document(id).is_some())
+    }
+
+    /// 把文档 `id` 所在的工作区临时换进窗口，处理完换回去。
+    ///
+    /// 文档编号是进程内全局的（见 `winc_editor`），后台的结果按编号送回。文档在后台工作区里
+    /// 时，结果要送到那个工作区去：文件写好了，那个工作区的标签不该还显示未保存；
+    /// 格式化的结果同理，改动要落在那个工作区的文档上。
+    ///
+    /// `f` 在窗口里那个工作区的现场上运行。文档不在任何工作区里时返回 `None`。
+    pub(in crate::app) fn with_workspace_document<T>(
+        &mut self,
+        id: DocumentId,
+        f: impl FnOnce(&mut App) -> T,
+    ) -> Option<T> {
+        match self.document_workspace(id) {
+            Some(index) => Some(self.borrow_workspace(index, f)),
+            None if self.editor.document(id).is_some() => Some(f(self)),
+            None => None,
+        }
+    }
+
+    /// 把第 `index` 号工作区的现场临时换进窗口，处理完换回去。
+    ///
+    /// 现场是各个工作区自己的，后台的结果却不一定与窗口里的工作区相关：按结果说的工作区把它
+    /// 换进来，结果才落在它该落的地方（见 [`App::with_workspace_document`]）。
+    ///
+    /// 窗口里正在用的工作区（`None`）不换，直接处理。
+    pub(in crate::app) fn borrow_workspace<T>(
+        &mut self,
+        index: usize,
+        f: impl FnOnce(&mut App) -> T,
+    ) -> T {
+        if index == self.workspaces.active {
+            return f(self);
+        }
+        // 现场有七样，换的时候一样不能少（见 [`switch::swap_scene`]）。
+        let slot = &mut self.workspaces.slots[index];
+        let mut editor = std::mem::take(&mut slot.editor);
+        let mut git = std::mem::take(&mut slot.git);
+        let mut terminal = std::mem::take(&mut slot.terminal);
+        let mut run = std::mem::take(&mut slot.run);
+        let mut tree = std::mem::take(&mut slot.tree);
+        let mut global = std::mem::take(&mut slot.global);
+        let mut outline = std::mem::take(&mut slot.outline);
+        super::switch::swap_scene(
+            &mut editor,
+            &mut self.editor,
+            &mut git,
+            &mut self.git,
+            &mut terminal,
+            &mut self.terminal,
+            &mut run,
+            &mut self.run,
+            &mut tree,
+            &mut self.panels.tree,
+            &mut global,
+            &mut self.panels.global,
+            &mut outline,
+            &mut self.panels.outline,
+        );
+        let result = f(self);
+        super::switch::swap_scene(
+            &mut editor,
+            &mut self.editor,
+            &mut git,
+            &mut self.git,
+            &mut terminal,
+            &mut self.terminal,
+            &mut run,
+            &mut self.run,
+            &mut tree,
+            &mut self.panels.tree,
+            &mut global,
+            &mut self.panels.global,
+            &mut outline,
+            &mut self.panels.outline,
+        );
+        let slot = &mut self.workspaces.slots[index];
+        slot.editor = editor;
+        slot.git = git;
+        slot.terminal = terminal;
+        slot.run = run;
+        slot.tree = tree;
+        slot.global = global;
+        slot.outline = outline;
+        result
+    }
+
     /// 找出文档 `id` 并给出可变的引用：当前编辑器里没有时到各个工作区里找。
     ///
     /// 后台保存的结果送到文档所在的工作区：文件写好了，那个工作区的标签不该还显示未保存。

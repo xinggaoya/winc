@@ -5,6 +5,8 @@
 
 use super::*;
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 /// 什么也不做的「辅助进程」：Unix 上是 `/usr/bin/true`，Windows 上是一个等着退出的批处理文件。
 ///
 /// 两者都不读标准输入：主程序发去的消息不会被当成命令执行。
@@ -15,8 +17,14 @@ fn idle_program() -> PathBuf {
     }
     #[cfg(windows)]
     {
-        let path =
-            std::env::temp_dir().join(format!("winc-idle-helper-{}.bat", std::process::id()));
+        // 每次一个文件：并行的用例各写各的。写同一个文件会把正在跑的批处理截断，
+        // 它提前退出，用例就以为辅助进程没了。
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "winc-idle-helper-{}-{}.bat",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
         std::fs::write(&path, "@echo off\r\nping -n 5 127.0.0.1 >nul\r\n")
             .expect("写入空闲辅助进程的批处理文件");
         path

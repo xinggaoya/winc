@@ -26,6 +26,7 @@ mod search_tree;
 pub(super) mod selection;
 pub(super) mod session;
 pub(super) mod shots;
+pub(super) mod switching;
 pub(super) mod tab_selection;
 pub(super) mod tabs;
 pub(super) mod tree;

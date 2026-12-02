@@ -627,9 +627,12 @@ impl App {
         let dirty = self.dirty_ropes();
 
         let proxy = self.link.proxy.clone();
+        // 搜索是各个工作区各自的：后台的结果要送到发起搜索的那个工作区去，
+        // 不然切走以后结果没人收下，切回来时还是空的。
+        let owner = self.workspaces.active;
         let wake = move || {
             if let Some(proxy) = &proxy {
-                let _ = proxy.send_event(UserEvent::Searched);
+                let _ = proxy.send_event(UserEvent::Searched { owner });
             }
         };
 
@@ -660,18 +663,23 @@ impl App {
     ///
     /// 后台重新搜索一批文件后，选中的那一处可能已经不在结果中：改为选中原位置上的行，与替换、
     /// 移除结果之后相同（见 [`Self::after_results_changed`]）。
-    pub(in crate::app) fn poll_global(&mut self) {
-        let selected = self.panels.global.selected_row();
-        if self.panels.global.engine.poll() {
-            self.sync_result_rows();
-            if let Some(index) = selected
-                && self.panels.global.selected_row().is_none()
-            {
-                self.after_results_changed(index);
+    ///
+    /// `owner` 是发起搜索的工作区：搜索是各个工作区各自的，结果要送到那个工作区去，
+    /// 不然切走以后结果没人收下。
+    pub(in crate::app) fn poll_global(&mut self, owner: usize) {
+        self.borrow_workspace(owner, |app| {
+            let selected = app.panels.global.selected_row();
+            if app.panels.global.engine.poll() {
+                app.sync_result_rows();
+                if let Some(index) = selected
+                    && app.panels.global.selected_row().is_none()
+                {
+                    app.after_results_changed(index);
+                }
+                app.clamp_results_scroll();
+                app.request_redraw();
             }
-            self.clamp_results_scroll();
-            self.request_redraw();
-        }
+        });
     }
 
     /// 返回结果列表的最大滚动位置（逻辑像素）；末尾多留一行（`TREE_ROW`）空白。

@@ -297,7 +297,7 @@ fn search_folder(name: &str) -> PathBuf {
 /// 等待后台搜索完成，接收结果并绘制一帧。
 fn finish_search(app: &mut App) {
     app.panels.global.engine.wait();
-    app.poll_global();
+    app.poll_global(app.workspaces.active);
     paint(app);
 }
 

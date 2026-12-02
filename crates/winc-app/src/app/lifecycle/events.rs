@@ -501,7 +501,8 @@ impl App {
             UserEvent::Picked(kind, path) => self.on_picked(kind, path),
             #[cfg(all(unix, not(target_os = "macos")))]
             UserEvent::PickFailed(kind, error) => self.pick_failed(kind, error.as_deref()),
-            UserEvent::Searched => self.poll_global(),
+            UserEvent::Searched { owner } => self.poll_global(owner),
+            UserEvent::SearchDialogSearched => self.request_redraw(),
             UserEvent::Definitions => self.poll_definitions(),
             UserEvent::FilesChanged => self.files_changed(),
             UserEvent::GitQuestion => self.poll_git_questions(),
@@ -816,7 +817,7 @@ impl App {
         // 结束才会送达。因此搜索进行中按 `GLOBAL_POLL` 的间隔主动收取结果，
         // 避免列表长时间停留在不完整的状态。
         if self.panels.global.engine.is_running() {
-            self.poll_global();
+            self.poll_global(self.workspaces.active);
             earliest(&mut wake, Some(now + GLOBAL_POLL));
         }
 

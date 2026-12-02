@@ -145,16 +145,24 @@ impl App {
                 self.forget_recent(&[path]);
             }
             let created = loaded.new_file();
-            let Some(index) = self.editor.finish_load(loaded) else {
+            // 标签可能在后台工作区里：读好的内容要送到那个工作区去，不然后台读好的文件没人换入，
+            // 切回那个工作区时还是「正在读取」。
+            let Some(index) = self.with_workspace_document(id, |app| {
+                let index = app.editor.finish_load(loaded)?;
+                // 先回到上次的位置，为它记录的跳转（`run_when_loaded`）在后，以跳转为准。
+                app.restore_text_place(index);
+                // 未读取的标签不参与磁盘同步，读取期间文件可能再次被修改：读完后按路径同步一次元数据。
+                if let Some(path) = app.editor.documents[index].path.clone() {
+                    app.sync_documents(|p| p == path);
+                }
+                app.diff_source_loaded(index);
+                Some(index)
+            }) else {
                 continue;
             };
-            // 先回到上次的位置，为它记录的跳转（`run_when_loaded`）在后，以跳转为准。
-            self.restore_text_place(index);
-            // 未读取的标签不参与磁盘同步，读取期间文件可能再次被修改：读完后按路径同步一次元数据。
-            if let Some(path) = self.editor.documents[index].path.clone() {
-                self.sync_documents(|p| p == path);
-            }
-            self.diff_source_loaded(index);
+            let Some(index) = index else {
+                continue;
+            };
             // 不是当前标签时记录的动作保留，再次切到该标签时由 `run_when_loaded` 执行。
             if self.editor.active == Some(index) {
                 self.loaded_active();
@@ -165,11 +173,8 @@ impl App {
             }
         }
         // 已关闭的标签不再等待读取结果。
-        let editor = &self.editor;
-        self.disk
-            .loads
-            .then
-            .retain(|(id, _)| editor.index_of(*id).is_some());
+        let live = self.live_documents();
+        self.disk.loads.then.retain(|(id, _)| live.contains(id));
     }
 
     /// 当前标签刚读取完成：重新布局、提示只读的原因、保证光标可见并请求重绘。

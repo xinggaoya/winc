@@ -320,7 +320,7 @@ fn find_references_is_a_whole_word_project_search() {
     );
     assert_eq!(app.focus, Focus::Results);
     app.panels.global.engine.wait();
-    app.poll_global();
+    app.poll_global(app.workspaces.active);
     let files: Vec<&str> = app
         .panels
         .global

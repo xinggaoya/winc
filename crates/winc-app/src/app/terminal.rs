@@ -340,6 +340,34 @@ impl TerminalPanel {
         }
     }
 
+    /// 面板里有没有编号为 `id` 的终端（含拆分出的终端）。
+    ///
+    /// 辅助进程由窗口共用：它的帧按终端编号送来，这个编号在哪个工作区里要认得出来，
+    /// 帧才送得到地方（见 [`App::terminal_tab_workspace`]）。
+    pub(crate) fn has_tab(&self, id: u16) -> bool {
+        (0..self.group_count())
+            .any(|at| (self.group_tabs(at).iter()).any(|tab| tab.panes().any(|pane| pane.id == id)))
+    }
+
+    /// 把各栏正在看的标签攒着的额度发出去。
+    ///
+    /// 辅助进程发过一帧以后要等新的额度才发下一帧：额度用完了就不再发，终端停在旧画面上。
+    /// 背景工作区的终端也要给额度：它们的画面不画出来，但里面的程序还在跑着。
+    pub(crate) fn send_credits(&mut self, client: &Client) {
+        let active = self.active;
+        if let Some(tab) = self.tabs.get_mut(active) {
+            send_credit(client, tab);
+        }
+        for (at, group) in self.groups.iter_mut().enumerate() {
+            if at == self.group_at {
+                continue;
+            }
+            if let Some(tab) = group.tabs.get_mut(group.active) {
+                send_credit(client, tab);
+            }
+        }
+    }
+
     /// 编号为 `id` 的终端所在的标签（含拆分出的终端）。
     fn index_of(&self, id: u16) -> Option<usize> {
         (self.tabs.iter()).position(|t| t.panes().any(|pane| pane.id == id))

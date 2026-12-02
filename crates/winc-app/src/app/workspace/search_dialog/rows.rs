@@ -126,7 +126,7 @@ impl App {
                 if sender.send((generation, path, states)).is_ok()
                     && let Some(proxy) = proxy
                 {
-                    let _ = proxy.send_event(UserEvent::Searched);
+                    let _ = proxy.send_event(UserEvent::SearchDialogSearched);
                 }
             });
         }

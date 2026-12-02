@@ -414,7 +414,7 @@ fn snapshot_global_search() {
         app.panels.global.query.set_text("config");
         app.run_global_search();
         app.panels.global.engine.wait();
-        app.poll_global();
+        app.poll_global(app.workspaces.active);
         shoot(&mut app, &format!("global-{tag}"));
 
         // 展开替换和过滤条件，鼠标停在一处匹配上。
@@ -424,7 +424,7 @@ fn snapshot_global_search() {
         app.panels.global.include.set_text("src");
         app.run_global_search();
         app.panels.global.engine.wait();
-        app.poll_global();
+        app.poll_global(app.workspaces.active);
         paint(&mut app);
         let row = app.result_row_rect(2);
         app.on_mouse_move(row.x + 80.0, row.y + row.h / 2.0);

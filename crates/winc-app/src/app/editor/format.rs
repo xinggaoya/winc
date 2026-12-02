@@ -683,7 +683,11 @@ impl App {
             }
         }
         while let Ok((id, result)) = self.format.receiver.try_recv() {
-            self.formatting_done(id, result);
+            // 文档可能在后台工作区里：结果要送到那个工作区去，不然后台格式化好的改动没人应用，
+            // 切回那个工作区时还是未格式化的内容。
+            self.with_workspace_document(id, |app| {
+                app.formatting_done(id, result);
+            });
         }
     }
 

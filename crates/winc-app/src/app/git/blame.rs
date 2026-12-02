@@ -380,45 +380,57 @@ impl App {
     /// 记下一份空结果：这一行不显示说明，文本不变时也不反复运行 `git`。
     pub(in crate::app) fn poll_blame(&mut self) {
         while let Ok(done) = self.git.blame.results.1.try_recv() {
-            self.git.blame.computing.remove(&done.key);
-            if !self.blame_wanted(done.key) {
-                continue;
-            }
-            // 计算期间差异标签换了内容：结果属于原来的文件或版本。
-            let side = self.blame_side(done.key).map(|(_, _, source)| source);
-            if side.is_some_and(|source| *source != done.source) {
-                continue;
-            }
-            let inline_only = matches!(done.key, BlameKey::Doc(id) if !self.git.blame.is_on(id));
-            let done = match done.result {
-                Err(_) if inline_only => Computed {
-                    result: Ok(Blame::default()),
-                    ..done
-                },
-                _ => done,
+            // 文档可能在后台工作区里：结果要送到那个工作区去，不然后台算好的追溯没人收下，
+            // 切回那个工作区时还是空的。
+            let id = match done.key {
+                BlameKey::Doc(id) | BlameKey::Side(id, _) | BlameKey::Section(id, _, _) => id,
             };
-            match done.result {
-                Ok(blame) => {
-                    let entry = Entry {
-                        revision: done.revision,
-                        source: done.source,
-                        blame: Arc::new(blame),
-                        text: done.text,
-                    };
-                    self.git.blame.data.insert(done.key, entry);
-                }
-                Err(e) => {
-                    match done.key {
-                        BlameKey::Doc(id) => self.git.blame.forget(id),
-                        BlameKey::Side(..) => self.close_diff_blame(done.key),
-                        BlameKey::Section(..) => self.close_combined_blame(done.key),
-                    }
-                    self.relayout();
-                    self.notify(NoticeKind::Error, t!("git-blame-failed", error = e));
-                }
-            }
+            self.with_workspace_document(id, |app| {
+                app.apply_blame(done);
+            });
         }
         self.request_redraw();
+    }
+
+    /// 收下后台算好的逐行追溯。
+    fn apply_blame(&mut self, done: Computed) {
+        self.git.blame.computing.remove(&done.key);
+        if !self.blame_wanted(done.key) {
+            return;
+        }
+        // 计算期间差异标签换了内容：结果属于原来的文件或版本。
+        let side = self.blame_side(done.key).map(|(_, _, source)| source);
+        if side.is_some_and(|source| *source != done.source) {
+            return;
+        }
+        let inline_only = matches!(done.key, BlameKey::Doc(id) if !self.git.blame.is_on(id));
+        let done = match done.result {
+            Err(_) if inline_only => Computed {
+                result: Ok(Blame::default()),
+                ..done
+            },
+            _ => done,
+        };
+        match done.result {
+            Ok(blame) => {
+                let entry = Entry {
+                    revision: done.revision,
+                    source: done.source,
+                    blame: Arc::new(blame),
+                    text: done.text,
+                };
+                self.git.blame.data.insert(done.key, entry);
+            }
+            Err(e) => {
+                match done.key {
+                    BlameKey::Doc(id) => self.git.blame.forget(id),
+                    BlameKey::Side(..) => self.close_diff_blame(done.key),
+                    BlameKey::Section(..) => self.close_combined_blame(done.key),
+                }
+                self.relayout();
+                self.notify(NoticeKind::Error, t!("git-blame-failed", error = e));
+            }
+        }
     }
 
     /// 返回文档 `id` 最近一次计算的逐行追溯；可能落后于当前文本。

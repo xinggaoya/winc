@@ -151,7 +151,13 @@ pub enum UserEvent {
     /// 打开或另存为面板已关闭；取消时路径为 `None`。
     Picked(Pick, Option<PathBuf>),
     /// 全局搜索产生了新结果，或已搜索完成。
-    Searched,
+    ///
+    /// 搜索是各个工作区各自的：带着发起搜索的那个工作区的下标，结果送到那个工作区去。
+    Searched { owner: usize },
+    /// 「在文件中查找的对话框」产生了新结果。
+    ///
+    /// 对话框是窗口共用的（它浮在窗口上，不属于某个工作区），与全局搜索面板各用各的。
+    SearchDialogSearched,
     /// 快速打开的文件索引已建好。
     Indexed,
     /// macOS 上按下 ⌘Q（或程序坞中的「退出」）。

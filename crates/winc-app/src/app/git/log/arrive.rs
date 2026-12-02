@@ -7,194 +7,215 @@ impl App {
     /// 接收后台返回的结果。
     pub(in crate::app) fn poll_log(&mut self) {
         while let Ok(loaded) = self.git.log.results.1.try_recv() {
-            match loaded {
-                Loaded::GoTo { revision, result } => match result {
-                    Ok((oid, listed)) => self.show_log_commit(&oid, !listed),
-                    Err(error) => {
-                        self.notify(
-                            NoticeKind::Error,
-                            t!("git-go-to-failed", revision = revision, error = error),
-                        );
-                    }
-                },
-                Loaded::Commits {
-                    doc,
-                    generation,
-                    result,
-                    stream,
-                } => self.log_commits_arrived(doc, generation, result, stream),
-                Loaded::Details {
-                    doc,
-                    oid,
-                    message,
-                    files,
-                    base,
-                } => {
-                    self.git.log.fetching.remove(&oid);
-                    let Some(view) = self
-                        .log_document_mut(doc)
-                        .and_then(|d| d.log.as_deref_mut())
-                    else {
-                        continue;
-                    };
-                    let error = message.as_ref().err().or(files.as_ref().err()).cloned();
-                    let mut files = files.unwrap_or_default();
-                    // 文件历史中查看的文件排在最前，回车即打开该文件；重命名过的文件按文件名匹配。
-                    if let Some(path) = &view.query.path {
-                        let name = path.file_name();
-                        let at = files
-                            .iter()
-                            .position(|f| &f.path == path)
-                            .or_else(|| files.iter().position(|f| f.path.file_name() == name));
-                        if let Some(at) = at {
-                            let file = files.remove(at);
-                            files.insert(0, file);
-                        }
-                    }
-                    // 包含它的分支可能先查到了，记在占位的详情上：换上取回的详情时留着。
-                    let branches = (view.details.iter().chain(view.cached(&oid)))
-                        .find(|d| d.oid == oid)
-                        .and_then(|d| d.branches.clone());
-                    let details = Details {
-                        oid: oid.clone(),
-                        message: message.ok(),
-                        files: Some(files),
-                        error,
-                        branches,
-                        base,
-                    };
-                    // 出错的详情不缓存，下次选中时重新读取。
-                    if details.error.is_none() {
-                        view.remember(details.clone());
-                    }
-                    // 预取的详情（不属于选中的提交）只写入缓存。
-                    let Some(shown) = view.details.as_mut().filter(|d| d.oid == oid) else {
-                        continue;
-                    };
-                    *shown = details;
-                    self.git.log.waiting = None;
-                    if self.git.log.open_first.as_deref() == Some(oid.as_str()) {
-                        self.git.log.open_first = None;
-                        if let Some(first) = self.log_first_file() {
-                            self.open_log_file(first);
-                        }
-                    }
-                }
-                Loaded::LocalDiff { title, view } => match view {
-                    Ok(view) => {
-                        self.editor.show_diff(&title, *view);
-                        self.focus = Focus::Editor;
-                        self.relayout();
-                    }
-                    Err(e) => self.notify(NoticeKind::Error, e),
-                },
-                Loaded::Patch { oid, result } => match result {
-                    Ok(patch) => {
-                        self.set_clipboard(patch, false);
-                        self.flash(t!("git-log-copied-patch", commit = short(&oid)));
-                    }
-                    Err(e) => self.notify(NoticeKind::Error, t!("git-log-patch-failed", error = e)),
-                },
-                Loaded::Branches { doc, oid, result } => {
-                    self.git.log.branches_fetching.remove(&oid);
-                    let view = self.log_document_mut(doc);
-                    let Some(view) = view.and_then(|d| d.log.as_deref_mut()) else {
-                        continue;
-                    };
-                    // 查不出来（超时等）时写「不在任何分支上」会误导：这一行不画，下次选中时再查。
-                    match result {
-                        Ok(branches) => view.set_branches(&oid, &branches),
-                        Err(_) => _ = self.git.log.branches_failed.insert(oid),
-                    }
-                }
-                Loaded::Compare {
-                    doc,
-                    from,
-                    to,
-                    files,
-                } => {
-                    let Some(compare) = self
-                        .git
-                        .panel
-                        .doc_mut(&mut self.editor, doc)
-                        .and_then(|d| d.log.as_deref_mut()?.compare.as_mut())
-                        .filter(|c| c.from == from && c.to == to)
-                    else {
-                        continue;
-                    };
-                    self.git.log.waiting = None;
-                    match files {
-                        Ok(files) => compare.files = Some(files),
-                        Err(e) => {
-                            compare.files = Some(Vec::new());
-                            compare.error = Some(e);
-                        }
-                    }
-                }
-                Loaded::CompareRevision {
-                    doc,
-                    request,
-                    revision,
-                    result,
-                } => {
-                    let Some(view) = self
-                        .log_document_mut(doc)
-                        .and_then(|d| d.log.as_deref_mut())
-                        .filter(|view| view.compare_request == request)
-                    else {
-                        continue;
-                    };
-                    // 无法解析或读取失败时只提示原因，日志保持原样。
-                    match result {
-                        Ok(compare) => {
-                            view.compare_request += 1;
-                            view.compare = Some(compare);
-                            view.details_scroll = 0.0;
-                            self.git.log.file = None;
-                            self.git.log.waiting = None;
-                        }
-                        Err(error) => self.notify(
-                            NoticeKind::Error,
-                            t!("git-compare-failed", revision = revision, error = error),
-                        ),
-                    }
-                }
-                Loaded::Diff { request, .. } if request != self.git.log.diff_request => {}
-                // 等待结果期间关掉了那个仓库的日志：不在此处打开标签。
-                Loaded::Diff { source, .. } if !self.log_open_in(&source.root) => {}
-                Loaded::Diff {
-                    source,
-                    file,
-                    title,
-                    view,
-                    ..
-                } => match view {
-                    Ok(mut view) => {
-                        // 标题栏上方写明是哪个提交；侧栏仍是工作区的改动，不换成这个提交的文件。
-                        view.banner = Some(winc_editor::diff_view::DiffBanner {
-                            version: source.version.clone(),
-                            subject: source.subject.clone(),
-                            detail: source.detail.clone(),
-                        });
-                        let index = self
-                            .editor
-                            .show_diff_in(self.git.log.preview, &title, *view);
-                        self.git.log.preview = Some(self.editor.documents[index].id);
-                        self.select_log_diff(source, file);
-                        self.sync_log_files_panel();
-                        self.reveal_log_files_selected();
-                        self.relayout();
-                        self.clamp_scroll();
-                        self.land_diff_file();
-                    }
-                    Err(e) => {
-                        self.diff.land = None;
-                        self.flash(e);
-                    }
-                },
-            }
+            // 日志标签可能在后台工作区里：结果要送到那个工作区去，不然后台读到的提交没人收下，
+            // 切回那个工作区时日志还是空的。
+            let doc = match &loaded {
+                Loaded::Commits { doc, .. }
+                | Loaded::Details { doc, .. }
+                | Loaded::Branches { doc, .. }
+                | Loaded::Compare { doc, .. }
+                | Loaded::CompareRevision { doc, .. } => Some(*doc),
+                _ => None,
+            };
+            let Some(doc) = doc else {
+                self.apply_log(loaded);
+                continue;
+            };
+            self.with_workspace_document(doc, |app| {
+                app.apply_log(loaded);
+            });
         }
         self.request_redraw();
+    }
+
+    /// 处理一条后台返回的日志结果。
+    fn apply_log(&mut self, loaded: Loaded) {
+        match loaded {
+            Loaded::GoTo { revision, result } => match result {
+                Ok((oid, listed)) => self.show_log_commit(&oid, !listed),
+                Err(error) => {
+                    self.notify(
+                        NoticeKind::Error,
+                        t!("git-go-to-failed", revision = revision, error = error),
+                    );
+                }
+            },
+            Loaded::Commits {
+                doc,
+                generation,
+                result,
+                stream,
+            } => self.log_commits_arrived(doc, generation, result, stream),
+            Loaded::Details {
+                doc,
+                oid,
+                message,
+                files,
+                base,
+            } => {
+                self.git.log.fetching.remove(&oid);
+                let Some(view) = self
+                    .log_document_mut(doc)
+                    .and_then(|d| d.log.as_deref_mut())
+                else {
+                    return;
+                };
+                let error = message.as_ref().err().or(files.as_ref().err()).cloned();
+                let mut files = files.unwrap_or_default();
+                // 文件历史中查看的文件排在最前，回车即打开该文件；重命名过的文件按文件名匹配。
+                if let Some(path) = &view.query.path {
+                    let name = path.file_name();
+                    let at = files
+                        .iter()
+                        .position(|f| &f.path == path)
+                        .or_else(|| files.iter().position(|f| f.path.file_name() == name));
+                    if let Some(at) = at {
+                        let file = files.remove(at);
+                        files.insert(0, file);
+                    }
+                }
+                // 包含它的分支可能先查到了，记在占位的详情上：换上取回的详情时留着。
+                let branches = (view.details.iter().chain(view.cached(&oid)))
+                    .find(|d| d.oid == oid)
+                    .and_then(|d| d.branches.clone());
+                let details = Details {
+                    oid: oid.clone(),
+                    message: message.ok(),
+                    files: Some(files),
+                    error,
+                    branches,
+                    base,
+                };
+                // 出错的详情不缓存，下次选中时重新读取。
+                if details.error.is_none() {
+                    view.remember(details.clone());
+                }
+                // 预取的详情（不属于选中的提交）只写入缓存。
+                let Some(shown) = view.details.as_mut().filter(|d| d.oid == oid) else {
+                    return;
+                };
+                *shown = details;
+                self.git.log.waiting = None;
+                if self.git.log.open_first.as_deref() == Some(oid.as_str()) {
+                    self.git.log.open_first = None;
+                    if let Some(first) = self.log_first_file() {
+                        self.open_log_file(first);
+                    }
+                }
+            }
+            Loaded::LocalDiff { title, view } => match view {
+                Ok(view) => {
+                    self.editor.show_diff(&title, *view);
+                    self.focus = Focus::Editor;
+                    self.relayout();
+                }
+                Err(e) => self.notify(NoticeKind::Error, e),
+            },
+            Loaded::Patch { oid, result } => match result {
+                Ok(patch) => {
+                    self.set_clipboard(patch, false);
+                    self.flash(t!("git-log-copied-patch", commit = short(&oid)));
+                }
+                Err(e) => self.notify(NoticeKind::Error, t!("git-log-patch-failed", error = e)),
+            },
+            Loaded::Branches { doc, oid, result } => {
+                self.git.log.branches_fetching.remove(&oid);
+                let view = self.log_document_mut(doc);
+                let Some(view) = view.and_then(|d| d.log.as_deref_mut()) else {
+                    return;
+                };
+                // 查不出来（超时等）时写「不在任何分支上」会误导：这一行不画，下次选中时再查。
+                match result {
+                    Ok(branches) => view.set_branches(&oid, &branches),
+                    Err(_) => _ = self.git.log.branches_failed.insert(oid),
+                }
+            }
+            Loaded::Compare {
+                doc,
+                from,
+                to,
+                files,
+            } => {
+                let Some(compare) = self
+                    .git
+                    .panel
+                    .doc_mut(&mut self.editor, doc)
+                    .and_then(|d| d.log.as_deref_mut()?.compare.as_mut())
+                    .filter(|c| c.from == from && c.to == to)
+                else {
+                    return;
+                };
+                self.git.log.waiting = None;
+                match files {
+                    Ok(files) => compare.files = Some(files),
+                    Err(e) => {
+                        compare.files = Some(Vec::new());
+                        compare.error = Some(e);
+                    }
+                }
+            }
+            Loaded::CompareRevision {
+                doc,
+                request,
+                revision,
+                result,
+            } => {
+                let Some(view) = self
+                    .log_document_mut(doc)
+                    .and_then(|d| d.log.as_deref_mut())
+                    .filter(|view| view.compare_request == request)
+                else {
+                    return;
+                };
+                // 无法解析或读取失败时只提示原因，日志保持原样。
+                match result {
+                    Ok(compare) => {
+                        view.compare_request += 1;
+                        view.compare = Some(compare);
+                        view.details_scroll = 0.0;
+                        self.git.log.file = None;
+                        self.git.log.waiting = None;
+                    }
+                    Err(error) => self.notify(
+                        NoticeKind::Error,
+                        t!("git-compare-failed", revision = revision, error = error),
+                    ),
+                }
+            }
+            Loaded::Diff { request, .. } if request != self.git.log.diff_request => {}
+            // 等待结果期间关掉了那个仓库的日志：不在此处打开标签。
+            Loaded::Diff { source, .. } if !self.log_open_in(&source.root) => {}
+            Loaded::Diff {
+                source,
+                file,
+                title,
+                view,
+                ..
+            } => match view {
+                Ok(mut view) => {
+                    // 标题栏上方写明是哪个提交；侧栏仍是工作区的改动，不换成这个提交的文件。
+                    view.banner = Some(winc_editor::diff_view::DiffBanner {
+                        version: source.version.clone(),
+                        subject: source.subject.clone(),
+                        detail: source.detail.clone(),
+                    });
+                    let index = self
+                        .editor
+                        .show_diff_in(self.git.log.preview, &title, *view);
+                    self.git.log.preview = Some(self.editor.documents[index].id);
+                    self.select_log_diff(source, file);
+                    self.sync_log_files_panel();
+                    self.reveal_log_files_selected();
+                    self.relayout();
+                    self.clamp_scroll();
+                    self.land_diff_file();
+                }
+                Err(e) => {
+                    self.diff.land = None;
+                    self.flash(e);
+                }
+            },
+        }
     }
 
     fn log_commits_arrived(
