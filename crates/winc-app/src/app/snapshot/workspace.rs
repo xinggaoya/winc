@@ -17,6 +17,7 @@ pub(super) mod picker;
 mod places;
 mod project;
 pub(super) mod recent;
+mod recent_management;
 pub(super) mod search;
 // 全局搜索弹窗与「在文件中查找的对话框」的测试：本仓库与上游各自新增了同名模块，两边都保留，
 // 合在一个文件里。

@@ -366,6 +366,7 @@ impl App {
             details,
             self.search_summary_shown(),
             g.field_heights(),
+            self.editor.workspace.is_some(),
         )
     }
 
@@ -614,13 +615,11 @@ impl App {
         self.request_redraw();
     }
 
-    /// 按输入框中的条件从头搜索整个目录。
+    /// 按输入框中的条件从头搜索整个目录，或只搜打开的文件（见 [`Self::searches_open_only`]）。
     pub(in crate::app) fn run_global_search(&mut self) {
         self.panels.global.due = None;
 
-        let Some(root) = self.editor.root().map(Path::to_path_buf) else {
-            return;
-        };
+        let root = self.editor.root().map(Path::to_path_buf);
         let query = self.panels.global.current_query();
 
         // 有未保存修改的文档按内存中的内容搜索。
@@ -637,11 +636,11 @@ impl App {
         };
 
         (self.panels.global.engine).set_extra_folders(self.extra_folders());
-        if self.panels.global.open_only {
+        if self.searches_open_only() {
             let (files, untitled) = self.open_search_documents();
             let engine = &mut self.panels.global.engine;
-            engine.start_in_open(&root, &query, files, untitled, wake);
-        } else {
+            engine.start_in_open(root.as_deref(), &query, files, untitled, wake);
+        } else if let Some(root) = root {
             self.panels.global.engine.start(&root, &query, dirty, wake);
         }
         self.panels.global.scroll = 0.0;
@@ -901,7 +900,8 @@ impl App {
         self.request_redraw();
     }
 
-    /// 打开第 `index` 个结果行所在的文件；是匹配行时选中该处并滚动到中间。
+    /// 打开第 `index` 个结果行所在的文件；是匹配行时选中该处（见 [`App::select_target`]）并滚动
+    /// 到中间。
     ///
     /// `keep` 为 `false` 且启用了预览标签时在预览标签中打开：逐条查看结果时复用同一个标签；
     /// 双击、回车和菜单命令在普通标签中打开。弹窗开着时它留在屏幕上，焦点留在结果列表。
@@ -933,7 +933,7 @@ impl App {
                 let len = text.line_len(line);
                 // 跨行匹配的结尾超出所在行，因此结尾位置不按行长截断。
                 let end = (start + cols.end).min(text.end_pos());
-                app.select(start + cols.start.min(len), end);
+                app.select_target(start + cols.start.min(len), end);
             }
         };
         if untitled_id(&path).is_some() {

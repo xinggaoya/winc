@@ -14,6 +14,7 @@
 
 <p align="center">
   <a href="https://winc.si"><img alt="Website" src="https://img.shields.io/badge/Website-winc.si-black" /></a>
+  <a href="https://winc.si/zh-cn/sponsor"><img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-%E2%9D%A4-ea4aaa" /></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-GPL--3.0--or--later-blue" /></a>
   <a href="https://github.com/DEEIX-AI/cpui"><img alt="Built with CPUI" src="https://img.shields.io/badge/Built%20with-CPUI-6e40c9" /></a>
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024-b7410e" />
@@ -134,7 +135,7 @@ Winc 读作 /wɪŋk/，同 wink（眨眼）。
 | Git | 并排差异（词级高亮）、在一个标签页中查看全部未提交的更改、按块暂存、按行勾选提交、推送、提交图、逐行追溯 |
 | 项目 | 文件树、快速打开、遵循 `.gitignore` 的项目搜索，可在全局搜索弹窗或「在文件中查找」的对话框中使用，结果以列表或树形显示 |
 | 终端 | 内置终端，支持拆分窗格和标签页组，自动加载项目内的 Python 虚拟环境；在 `.winc/run.json` 中保存运行配置，或在终端中直接运行当前的 Python、shell 脚本 |
-| 远程 | 实验性的 SSH 远程：在 Linux、macOS 和 Windows 主机的目录中编辑、搜索、格式化、使用 Git 和终端；Windows 上可打开 WSL 发行版中的目录 |
+| 远程 | SSH 远程：在 Linux、macOS 和 Windows 主机的目录中编辑、搜索、格式化、使用 Git 和终端；Windows 上可打开 WSL 发行版中的目录 |
 | 界面 | 十六套内置的浅色和深色主题，支持用 JSON 文件自定义主题，完整的英文和简体中文界面 |
 | 模块 | Git、终端和 SSH 远程均可单独关闭；首次启动时在开始页设置外观、主题、语言和模块 |
 | 更新 | 三个平台都有签名的应用内更新，更新后可在应用内查看更新日志 |
@@ -161,9 +162,10 @@ winc 主要在 macOS 上开发与测试。本仓库自行发布：版本在
 
 ```bash
 winc .                  # 打开当前目录
-winc file.rs:12:5       # 打开文件并定位到某行某列
-winc --wait file        # 等标签关闭后再退出，例如作为 Git 的编辑器
-cargo build 2>&1 | winc -   # 读标准输入
+winc -a .               # 将当前目录添加到当前窗口
+winc file.rs:12:5       # 打开文件并跳到指定的行和列
+winc --wait file        # 等标签页关闭后再退出，例如作为 Git 的编辑器
+cargo build 2>&1 | winc -   # 读取标准输入
 ```
 
 Windows 安装包与 Linux 的 deb、rpm、Arch 包会把 `winc` 加进 `PATH`；Windows 绿色版 ZIP 不改 `PATH`。
@@ -189,12 +191,14 @@ cargo run --release -- <path>       # 打开文件或目录
 ## 开发
 
 ```bash
-cargo xtask test                    # 测试与 HEAD 相比有改动的 crate
-cargo xtask test --all              # 测试整个工作区
+cargo xtask test                    # 在 macOS 和 Linux 上只测和 HEAD 相比改动涉及的 crate
+cargo xtask test --all              # 在 macOS 和 Linux 上测试整个 workspace
 cargo clippy --workspace --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo xtask bench                   # 对照预算测启动、内存与滚动
 ```
+
+在 Windows 上，运行 `cargo test --workspace --locked --no-fail-fast` 测试整个 workspace。
 
 界面由 Rust 编写，窗口用 winit，渲染由 [CPUI](https://github.com/DEEIX-AI/cpui) 的渲染层 `cpui-render` 在 CPU 上完成。
 

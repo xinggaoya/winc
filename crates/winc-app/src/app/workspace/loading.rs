@@ -90,10 +90,13 @@ impl Default for Loads {
 }
 
 impl App {
-    /// 启动时没有读取的当前标签交给后台读取；`jumps` 中的文档读好以后跳到（行，列）。
-    pub(crate) fn load_at_launch(&mut self, jumps: Vec<(DocumentId, usize, usize)>) {
-        for (id, line, col) in jumps {
-            let then: Then = Box::new(move |app| app.jump_to(line, col, 0));
+    /// 启动时没有读取的当前标签交给后台读取；`jumps` 中的文档读好以后跳到指定位置。
+    pub(crate) fn load_at_launch(
+        &mut self,
+        jumps: Vec<(DocumentId, winc_editor::goto::TargetPos)>,
+    ) {
+        for (id, pos) in jumps {
+            let then: Then = Box::new(move |app| app.jump_to_target(pos));
             self.disk.loads.then.push((id, then));
         }
         self.load_active_in_background();
@@ -126,6 +129,13 @@ impl App {
         });
     }
 
+    /// 取消文档 `id` 还在进行的后台读取：标签关闭后不再需要结果，远端的大文件不再继续复制。
+    pub(in crate::app) fn cancel_load(&mut self, id: DocumentId) {
+        if let Some(progress) = self.disk.loads.progress.remove(&id) {
+            progress.cancel();
+        }
+    }
+
     /// 收取后台读取完成的文件（见 [`Loads`]）并换入标签；结果属于当前标签时执行记录的动作。
     pub(in crate::app) fn poll_loads(&mut self) {
         while let Ok((id, ticket, loaded)) = self.disk.loads.results.1.try_recv() {
@@ -149,6 +159,8 @@ impl App {
             // 切回那个工作区时还是「正在读取」。
             let Some(index) = self.with_workspace_document(id, |app| {
                 let index = app.editor.finish_load(loaded)?;
+                // 十六进制视图跟着所属的工作区走：在那个工作区里唤回它，文档下标才对得上。
+                app.wake_hex(index);
                 // 先回到上次的位置，为它记录的跳转（`run_when_loaded`）在后，以跳转为准。
                 app.restore_text_place(index);
                 // 未读取的标签不参与磁盘同步，读取期间文件可能再次被修改：读完后按路径同步一次元数据。
@@ -163,6 +175,7 @@ impl App {
             let Some(index) = index else {
                 continue;
             };
+            self.lsp_opened(id);
             // 不是当前标签时记录的动作保留，再次切到该标签时由 `run_when_loaded` 执行。
             if self.editor.active == Some(index) {
                 self.loaded_active();

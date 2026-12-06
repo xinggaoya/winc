@@ -125,7 +125,7 @@ fn a_background_terminal_does_not_write_the_clipboard() {
     app.attach_idle_helper();
     open_terminal_tab(&mut app);
     // 终端面板开着：这个终端的输出是看得见的（看得见才谈得上写剪贴板）。
-    app.terminal.open = true;
+    app.terminal.primary.open = true;
     app.set_clipboard("原来的".to_owned(), false);
 
     // 切到第二个工作区：第一个工作区的终端不在眼前。

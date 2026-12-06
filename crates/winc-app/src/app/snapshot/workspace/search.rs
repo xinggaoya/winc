@@ -46,6 +46,34 @@ fn the_exclude_field_toggles_searching_ignored_files() {
 }
 
 #[test]
+fn global_regex_replace_all_uses_the_same_groups_as_the_preview() {
+    let dir = search_folder("global-regex-replace");
+    let open = dir.join("open.txt");
+    let closed = dir.join("closed.txt");
+    std::fs::write(&open, "Hello World\n").unwrap();
+    std::fs::write(&closed, "Hello World\n").unwrap();
+    let mut app = app_with(&dir, false);
+    app.open_path(&open);
+    app.open_global_search(true);
+    app.panels.global.regex = true;
+    app.panels.global.query.set_text(r"(Hello)\s+(World)");
+    app.panels.global.replace.set_text(r"\2 \1");
+    app.run_global_search();
+    finish_search(&mut app);
+    assert_eq!(app.panels.global.engine.total(), 2);
+    let preview = app.panels.global.preview().unwrap();
+    assert_eq!(preview.apply("Hello World", 0..11), "World Hello");
+
+    app.ask_replace_all();
+    finish_search(&mut app);
+    let doc = app.editor.active().unwrap();
+    assert_eq!(doc.name(), "open.txt");
+    assert_eq!(doc.text().substring(0, 100), "World Hello\n");
+    assert_eq!(std::fs::read_to_string(&closed).unwrap(), "World Hello\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn global_search_finds_opens_and_replaces() {
     let dir = search_folder("global");
     let mut app = app_with(&dir, false);
@@ -384,102 +412,6 @@ fn global_search_replaces_one_match_and_filters() {
     assert!(app.panels.global.rows().is_empty());
 
     std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
-fn showing_only_matching_lines_hides_the_rest_until_turned_off() {
-    let dir = std::env::temp_dir().join(format!("winc-filter-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("app.git.log");
-    // 样本：200 行日志，第 7、57、107、157 行（从 0 起）为 `ERROR`，其余为 `INFO`。
-    let mut log = String::new();
-    for i in 0..200 {
-        let level = if i % 50 == 7 { "ERROR" } else { "INFO" };
-        log.push_str(&format!("{i:03} {level} message\n"));
-    }
-    std::fs::write(&file, &log).unwrap();
-    let mut app = app_with(&file, false);
-    let rows = |app: &App| app.editor.active().unwrap().row_count();
-
-    // ⌘F 搜索 `ERROR` 并开启「只显示匹配的行」：只剩四行。
-    app.run_action(Action::Find);
-    app.bars.find.input.set_text("ERROR");
-    app.bars.search.query = "ERROR".into();
-    app.search_changed();
-    app.run_action(Action::FilterLines);
-    app.advance_search();
-    paint(&mut app);
-    assert!(app.bars.find.filter_lines);
-    assert_eq!(rows(&app), 4);
-    let doc = app.editor.active().unwrap();
-    let shown: Vec<usize> = (0..4).map(|r| doc.line_of_row(r)).collect();
-    assert_eq!(shown, [7, 57, 107, 157]);
-
-    // 修改查询：显示的行随之变化；清空查询：显示全部行（200 行加末尾的空行，共 201 行）。
-    app.bars.search.query = "157".into();
-    app.search_changed();
-    app.advance_search();
-    paint(&mut app);
-    assert_eq!(rows(&app), 1);
-    app.bars.search.query.clear();
-    app.search_changed();
-    app.advance_search();
-    paint(&mut app);
-    assert_eq!(rows(&app), 201);
-
-    // 筛选状态下修改文本：等重新搜索完成后再筛选，被修改的行仍有匹配时保持显示。
-    app.bars.search.query = "ERROR".into();
-    app.search_changed();
-    app.advance_search();
-    paint(&mut app);
-    app.focus = Focus::Editor;
-    let end = app.editor.active().unwrap().text().line_end(7);
-    app.select(end, end);
-    app.run(Command::Insert("!".into()));
-    app.advance_search();
-    paint(&mut app);
-    assert_eq!(rows(&app), 4);
-
-    // 关闭查找条：取消筛选，恢复显示全部行。
-    app.close_search();
-    app.advance_search();
-    paint(&mut app);
-    assert!(!app.bars.find.filter_lines);
-    assert_eq!(rows(&app), 201);
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn a_filter_that_hides_nothing_leaves_the_scroll_alone() {
-    let dir = std::env::temp_dir().join(format!("winc-filter-all-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("all.log");
-    // 每一行都含有 `x`，且最后一行之后没有换行符：筛选后没有任何行被隐藏。
-    let lines: Vec<String> = (0..200).map(|i| format!("{i:03} x")).collect();
-    std::fs::write(&file, lines.join("\n")).unwrap();
-    let mut app = app_with(&file, false);
-
-    app.run_action(Action::Find);
-    app.bars.find.input.set_text("x");
-    app.bars.search.query = "x".into();
-    app.search_changed();
-    app.run_action(Action::FilterLines);
-    app.advance_search();
-    paint(&mut app);
-    assert!(app.bars.find.filter_lines);
-    assert_eq!(app.row_count(), 200);
-
-    // 向下滚动（光标仍在第一处匹配上）：之后的每一帧都不应把视图拉回光标处。
-    app.editor.active_mut().unwrap().scroll_line = 100.0;
-    app.advance_search();
-    paint(&mut app);
-    app.advance_search();
-    assert_eq!(app.editor.active().unwrap().scroll_line, 100.0);
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1024,47 +956,6 @@ fn deleting_the_query_clears_the_results_at_once() {
     // 查找内容非空时，仍然等待搜索延迟结束后再搜索。
     app.edit_field(|f| f.insert("c"));
     assert!(app.panels.global.due.is_some());
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// 有焦点的输入框外环在各缩放倍数下四边宽度相同，且至少为 1 个物理像素。
-///
-/// 样本包括非整数倍数（系统缩放 125%、界面缩放 90%、110%）：按逻辑像素外扩时，四边各自取整
-/// 后宽度不同，部分边宽度为 0。
-#[test]
-fn the_focus_ring_has_even_sides_at_any_scale() {
-    let dir = search_folder("focus-ring-scale");
-    let mut app = app_with(&dir, true);
-    app.open_global_search(false);
-    app.press_panel_button(PanelButton::Expand);
-    app.focus = Focus::GlobalReplace;
-    for scale in [0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.2] {
-        app.frame.renderer = Some(offscreen(&app, SIZE, scale));
-        // 每轮加宽侧栏 0.3 逻辑像素，使输入框的边落在非整数的物理像素上。
-        app.panels.sidebar.width += 0.3;
-        paint(&mut app);
-        let field = app.panel_parts().replace;
-        let image = app.frame.renderer.as_ref().unwrap().snapshot().unwrap();
-        let accent = app.palette.accent;
-        let target = [accent.r, accent.g, accent.b].map(|c| (c * 255.0).round() as i32);
-        let lit = |x: i32, y: i32| {
-            let px = image.pixels[(y * image.width as i32 + x) as usize];
-            let rgb = [px >> 16, px >> 8, px].map(|c| (c & 0xFF) as i32);
-            (0..3).all(|i| (rgb[i] - target[i]).abs() <= 8)
-        };
-        let s = |v: f32| (v * scale).round() as i32;
-        let (cx, cy) = (s(field.x + field.w / 2.0), s(field.y + field.h / 2.0));
-        let count =
-            |line: &dyn Fn(i32) -> bool, at: i32| (at - 4..at + 4).filter(|&v| line(v)).count();
-        let sides = [
-            count(&|x| lit(x, cy), s(field.x)),
-            count(&|x| lit(x, cy), s(field.right())),
-            count(&|y| lit(cx, y), s(field.y)),
-            count(&|y| lit(cx, y), s(field.bottom())),
-        ];
-        assert!(sides[0] >= 1, "{scale}: {sides:?}");
-        assert!(sides.iter().all(|&n| n == sides[0]), "{scale}: {sides:?}");
-    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -51,16 +51,26 @@ impl State {
 /// 由程序维护的运行状态：最近目录、各目录的现场和项目工具选择。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct State {
+    /// 用户启用过的语言服务器，每项是项目根目录、可执行文件和参数组成的标识。
+    ///
+    /// 语言服务器可能运行项目中的代码；只有列在这里的服务器才能不经询问自动启动。
+    pub lsp_approved: Vec<String>,
+    /// 已关闭语言服务器启用提示的项目根目录。
+    pub lsp_ignored: Vec<PathBuf>,
     /// 最近打开的目录，最新的在前，不重复。
     pub recent: Vec<PathBuf>,
     /// 最近打开的文件，最新的在前，不重复；所有窗口共用。
     pub recent_files: Vec<PathBuf>,
+    /// 最近列表的附加状态。
+    recent_details: recent::RecentDetails,
     /// 各文件上次的位置，最近用到的在前，每个文件一条，最多 [`MAX_PLACES`] 条；所有窗口共用，
     /// 与文件是否在打开的目录里无关。
     pub places: Vec<(PathBuf, FilePlace)>,
     /// 每个目录上次的现场，最近的在前，每个目录一条，最多 [`MAX_SESSIONS`] 条。
     pub sessions: Vec<Session>,
-    /// 上次退出时开着的目录；退出时没有打开目录则为 `None`，下次启动显示开始页。
+    /// 上次退出时当前窗口没有打开目录：其中的标签，下次启动时恢复；现场的 `folder` 为空。
+    pub standalone: Option<Session>,
+    /// 上次退出时记下的目录；没有可恢复的目录时为 `None`。
     pub last: Option<PathBuf>,
     /// 上次退出时其他窗口开着的工作区（`workspaces` 是当前窗口的），下次启动时各开一个窗口；
     /// 没有打开目录的窗口不记录。
@@ -86,6 +96,8 @@ pub struct State {
     pub commit_all_repositories: Option<bool>,
     /// Git 日志左侧是否显示分支面板；`None`（没有选过）时显示。所有窗口共用，下次启动沿用。
     pub log_branches: Option<bool>,
+    /// Git 日志是否显示提交详情栏，`None`（没有选过）时显示。所有窗口共用，下次启动沿用。
+    pub log_details: Option<bool>,
     /// Git 日志详情里改动的文件是否按目录分组；`None`（没有选过）时同提交视图（`commit_tree`）。
     /// 所有窗口共用，下次启动沿用。
     pub log_files_tree: Option<bool>,
@@ -105,6 +117,8 @@ pub struct State {
     pub commit_check_todo: bool,
     /// 提交前用格式化工具整理要提交的文件。所有窗口和仓库共用。
     pub commit_reformat: bool,
+    /// 提交前用修复工具修复要提交的文件中可自动修复的问题，先于格式化。所有窗口和仓库共用。
+    pub commit_fix: bool,
     /// 提交时附加签署行（`Signed-off-by`）的仓库，元素是仓库的根目录。
     ///
     /// 在提交按钮的菜单中逐个仓库打开；所有窗口共用，下次启动沿用。
@@ -137,7 +151,7 @@ pub struct State {
     /// 更早的目录按名字取色。
     ///
     /// 目录进入这一段时选一个其他目录未使用的颜色，之后保持不变，使项目名旁和最近项目菜单中
-    /// 始终显示同一种颜色。
+    /// 始终显示同一种颜色。从列表中移除而仍有现场的目录保留原来的颜色，开着时颜色不变。
     badges: Vec<(PathBuf, usize)>,
     /// 用户对项目自带格式化工具（位于 `node_modules/.bin` 等目录）的确认结果，最近的在前。
     ///
@@ -232,6 +246,10 @@ pub struct Session {
     pub terminal: Option<TerminalSession>,
     /// 选中的运行配置的名字。
     pub run: Option<String>,
+    /// 选中的运行配置所属的附加目录；在打开的目录中时为 `None`。
+    pub run_folder: Option<PathBuf>,
+    /// 用户为这组目录选择的 Python 解释器（可执行文件）；`None` 时按项目自动选择。
+    pub python: Option<PathBuf>,
     /// 附加的目录，按添加的顺序。
     pub folders: Vec<PathBuf>,
     /// 用户给这组目录起的名字；没有起名时为 `None`。
@@ -254,11 +272,13 @@ pub struct Session {
     pub panes: Option<SessionPanes>,
     /// 用户对仓库列表的改动：手动添加、从列表中移除的仓库。
     pub repositories: SessionRepositories,
+    /// 辅助栏；没有辅助标签时为 `None`。
+    pub aux: Option<AuxSession>,
 }
 
 /// 现场里的终端面板：各标签的工作目录（按标签栏中的顺序）、正在看的标签、面板开着没有、大小。
 ///
-/// 只恢复标签和目录，里面的程序不恢复。
+/// 恢复标签、目录和最近的输出，里面的程序不恢复。
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TerminalSession {
     /// 各标签的工作目录；空路径表示打开的目录。
@@ -268,6 +288,9 @@ pub struct TerminalSession {
     /// 各标签从菜单选的 shell 的启动命令，和 `tabs` 一一对应；空的是默认 shell，比 `tabs` 短时
     /// 后面的都是默认 shell。
     pub shells: Vec<String>,
+    /// 各标签最近输出的保存文件名（见 [`terminal_outputs_dir`]），和 `tabs` 一一对应；空的是没有
+    /// 保存，比 `tabs` 短时后面的都没有。
+    pub outputs: Vec<String>,
     /// 正在看的标签在 `tabs` 中的下标（从 0 起）。
     pub active: usize,
     /// 面板是否展开。
@@ -278,6 +301,13 @@ pub struct TerminalSession {
     pub width: f32,
     /// 面板是否最大化（铺满编辑区）。
     pub maximized: bool,
+    /// 另一侧面板的展开状态。
+    pub other_open: bool,
+    /// 另一侧面板的最大化状态。
+    pub other_maximized: bool,
+    /// 保存时默认面板是否在编辑区右边；只在另一侧面板有终端时记录。恢复时默认位置已经换了边，
+    /// 按它对调两侧，各栏回到原来的一侧。
+    pub right: Option<bool>,
     /// 终端各栏，按存储顺序；各栏的 shell 在 `tabs` 中依次接在一起。单个面板栏时为空。
     pub groups: Vec<TerminalGroup>,
 }
@@ -388,6 +418,14 @@ impl State {
         self.session_for(self.last.as_deref()?)
     }
 
+    /// 返回各现场中终端最近输出的保存文件名，不在其中的文件已经没有用处。
+    pub fn terminal_outputs(&self) -> impl Iterator<Item = &str> {
+        (self.sessions.iter().chain(&self.standalone))
+            .filter_map(|session| session.terminal.as_ref())
+            .flat_map(|terminal| terminal.outputs.iter().map(String::as_str))
+            .filter(|name| !name.is_empty())
+    }
+
     /// 返回目录 `folder` 上次的现场；没有记录时返回 `None`。
     pub fn session_for(&self, folder: &Path) -> Option<&Session> {
         self.sessions.iter().find(|s| s.folder == folder)
@@ -431,10 +469,29 @@ impl State {
             Json::Array(self.recent.iter().map(path).collect()),
         )];
 
+        if !self.lsp_approved.is_empty() {
+            fields.push((
+                "lspApproved",
+                Json::Array(
+                    self.lsp_approved
+                        .iter()
+                        .cloned()
+                        .map(Json::String)
+                        .collect(),
+                ),
+            ));
+        }
+        if !self.lsp_ignored.is_empty() {
+            fields.push((
+                "lspIgnored",
+                Json::Array(self.lsp_ignored.iter().map(path).collect()),
+            ));
+        }
         if !self.recent_files.is_empty() {
             let files = self.recent_files.iter().map(path).collect();
             fields.push(("recentFiles", Json::Array(files)));
         }
+        self.write_recent_details(&mut fields);
         if !self.places.is_empty() {
             fields.push(("places", write_file_places(&self.places)));
         }
@@ -469,6 +526,9 @@ impl State {
         if let Some(shown) = self.log_branches {
             fields.push(("logBranches", Json::Bool(shown)));
         }
+        if let Some(shown) = self.log_details {
+            fields.push(("logDetails", Json::Bool(shown)));
+        }
         if let Some(tree) = self.log_files_tree {
             fields.push(("logFilesTree", Json::Bool(tree)));
         }
@@ -491,6 +551,9 @@ impl State {
         }
         if self.commit_reformat {
             fields.push(("commitReformat", Json::Bool(true)));
+        }
+        if self.commit_fix {
+            fields.push(("commitFix", Json::Bool(true)));
         }
         if self.pdf_thumbnails_hidden {
             fields.push(("pdfThumbnailsHidden", Json::Bool(true)));
@@ -534,6 +597,9 @@ impl State {
 
         let sessions = self.sessions.iter().map(session::session_json);
         fields.push(("sessions", Json::Array(sessions.collect())));
+        if let Some(standalone) = &self.standalone {
+            fields.push(("standalone", session::session_json(standalone)));
+        }
 
         if !self.remote_keys.is_empty() {
             let keys = (self.remote_keys.iter())
@@ -635,22 +701,17 @@ impl State {
         self.recent.retain(|p| p != folder);
         self.recent.insert(0, folder.to_path_buf());
         self.recent.truncate(MAX_RECENT);
+        self.prune_recent_details();
         self.assign_badges();
     }
 
-    /// 记录打开了一个文件：移到最前面，超出 [`MAX_RECENT_FILES`] 的从末尾移除。
-    pub fn remember_file(&mut self, file: &Path) {
-        self.recent_files.retain(|p| p != file);
-        self.recent_files.insert(0, file.to_path_buf());
-        self.recent_files.truncate(MAX_RECENT_FILES);
-    }
-
-    /// 从最近列表中移除文件 `file`（文件已不存在）。
+    /// 从最近列表中移除文件 `file`（文件已不存在，或用户选择移除）。
     pub fn forget_file(&mut self, file: &Path) {
         self.recent_files.retain(|p| p != file);
+        self.prune_recent_details();
     }
 
-    /// 从最近列表中移除目录 `folder`（目录已不存在，或用户选择移除）。
+    /// 从最近列表中移除已经不存在的目录 `folder`。
     ///
     /// 同时丢弃该目录的现场；该目录是上次退出时的目录时，清空 `last`。其徽章颜色被释放，
     /// 供之后的目录使用。
@@ -660,6 +721,7 @@ impl State {
         if self.last.as_deref() == Some(folder) {
             self.last = None;
         }
+        self.prune_recent_details();
         self.assign_badges();
     }
 
@@ -784,12 +846,17 @@ impl State {
             }
         }
 
-        self.badges = self
-            .recent
-            .iter()
-            .cloned()
-            .zip(colors.into_iter().flatten())
-            .collect();
+        self.badges.retain(|(path, color)| {
+            *color < BADGE_COLORS
+                && !self.recent.contains(path)
+                && self.sessions.iter().any(|session| session.folder == *path)
+        });
+        self.badges.extend(
+            self.recent
+                .iter()
+                .cloned()
+                .zip(colors.into_iter().flatten()),
+        );
     }
 }
 
@@ -819,6 +886,11 @@ fn preferred_color(folder: &Path) -> usize {
 pub fn state_path() -> Option<PathBuf> {
     let dir = crate::files::portable_dir().or_else(user_state_dir)?;
     Some(dir.join("state.json"))
+}
+
+/// 返回保存终端最近输出的目录：状态文件 `state` 旁的 `terminals`。
+pub fn terminal_outputs_dir(state: &Path) -> Option<PathBuf> {
+    Some(state.parent()?.join("terminals"))
 }
 
 /// 返回用户目录中存放状态文件的目录，不考虑便携版；无法确定用户目录时返回 `None`。
@@ -899,6 +971,8 @@ pub struct SessionPanes {
     pub panes: Vec<SessionPane>,
     /// 前台的窗格（`panes` 中的序号）。
     pub focused: usize,
+    /// 是否展开前台窗格（其余窗格压到最小）。
+    pub expanded: bool,
 }
 
 /// 窗格排列的节点。
@@ -953,10 +1027,13 @@ fn read_panes(value: &Json) -> Option<SessionPanes> {
         .collect::<Option<Vec<_>>>()?;
     let tree = read_node(object.get("tree")?, 0)?;
     let focused = object.get("focused").and_then(index).unwrap_or(0);
+    // 较早的 `state.json` 没有这一项，按没有展开读。
+    let expanded = object.get("expanded").and_then(Json::as_bool) == Some(true);
     Some(SessionPanes {
         tree,
         panes,
         focused,
+        expanded,
     })
 }
 
@@ -989,11 +1066,16 @@ fn panes_json(panes: &SessionPanes) -> Json {
         }
         Json::object(items)
     };
-    Json::object(vec![
+    let mut items = vec![
         ("tree", node_json(&panes.tree)),
         ("panes", Json::Array(panes.panes.iter().map(pane).collect())),
         ("focused", Json::Number(panes.focused as f64)),
-    ])
+    ];
+    // 只在展开时写出，没有展开的现场与原来的写法相同。
+    if panes.expanded {
+        items.push(("expanded", Json::Bool(true)));
+    }
+    Json::object(items)
 }
 
 fn node_json(node: &PaneNode) -> Json {
@@ -1034,7 +1116,7 @@ fn window_json(frame: &WindowFrame) -> Json {
 /// 从 `state.json` 的 `window` 一节读出窗口的大小和位置；缺项或者数值不合理时为 `None`。
 /// 读取 `previewMode`：对象按种类取各自的方式，字符串用于全部种类。
 fn preview_modes(json: Option<&Json>) -> BTreeMap<String, String> {
-    const KINDS: [&str; 3] = ["markdown", "svg", "table"];
+    const KINDS: [&str; 5] = ["markdown", "svg", "table", "latex", "mermaid"];
     let valid = |mode: &&str| matches!(*mode, "split" | "preview");
     match json {
         Some(Json::Object(modes)) => (modes.iter())
@@ -1065,21 +1147,24 @@ fn window_frame(json: &std::collections::BTreeMap<String, Json>) -> Option<Windo
     })
 }
 
+mod aux_layout;
 mod chosen;
 mod places;
 mod read;
+mod recent;
 mod rename;
 mod repositories;
 mod session;
 mod terminal;
 pub mod writer;
-use chosen::read_chosen;
+pub use aux_layout::{AuxKind, AuxPanel, AuxSearch, AuxSession};
 pub use places::{FilePlace, MAX_PLACES};
-use places::{read_file_places, read_views, write_file_places};
+use places::{read_file_places, write_file_places};
 pub use repositories::SessionRepositories;
-use repositories::{read_repositories, repositories_json};
+use repositories::repositories_json;
+use session::read_session;
+use terminal::terminal_groups_json;
 pub use terminal::{TerminalEditor, TerminalGroup};
-use terminal::{read_terminal_groups, terminal_groups_json};
 
 #[cfg(test)]
 mod tests;

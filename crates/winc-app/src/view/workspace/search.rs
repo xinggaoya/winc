@@ -18,6 +18,7 @@ use crate::view::controls::over;
 use winc_config::Panel;
 
 mod overflow;
+pub(in crate::view) mod terminal_tips;
 mod tree;
 
 use overflow::{actions_lag, draw_text, file_text, moved_back, sync_name, text_width};
@@ -104,12 +105,13 @@ fn draw_panel_header(app: &App, frame: &mut Frame<'_>, parts: &PanelParts) {
     let has_results = !app.panels.global.engine.results.is_empty();
 
     for (rect, tool) in parts.tools {
-        // 没有结果时「清除」「全部折叠」置灰；显示方式随时可以切换，下次搜索沿用。
-        let always = matches!(
-            tool,
-            PanelTool::Refresh | PanelTool::OpenDialog | PanelTool::Layout
-        );
-        let enabled = always || has_results;
+        // 没有结果时「清除」「全部折叠」置灰；显示方式随时可以切换，下次搜索沿用。对话框只搜
+        // 目录，没有打开目录时置灰。
+        let enabled = match tool {
+            PanelTool::Refresh | PanelTool::Layout => true,
+            PanelTool::OpenDialog => app.editor.workspace.is_some(),
+            PanelTool::Clear | PanelTool::CollapseAll => has_results,
+        };
         let hovered = enabled && app.pointer.hover == Hover::Panel(PanelButton::Tool(tool));
         draw_button(frame, p, rect, header, hovered, false);
 
@@ -211,9 +213,9 @@ fn draw_panel_inputs(
 
     // 输入框最右端是「过滤」：展开了包含、排除，或者包含、排除不为空时用强调色。
     let button = parts.details;
+    let folder = app.editor.workspace.is_some();
     let active = g.details_open
-        || g.include_ignored
-        || g.open_only
+        || (folder && (g.include_ignored || g.open_only))
         || !g.include.text().is_empty()
         || !g.exclude.text().is_empty();
     draw_button(
@@ -307,16 +309,19 @@ fn draw_panel_inputs(
                     let c = draw_bar_field(app, frame, area, field, placeholder, focused);
                     caret = caret.or(c);
                 }
-                let button = parts.ignored_toggle;
-                let on = g.include_ignored;
-                draw_button(frame, p, button, panel, hovered(PanelButton::Ignored), on);
-                let color = if on { p.accent } else { p.text_muted };
-                icons::ignored_files(frame, center(button), color, panel);
-                let button = parts.open_toggle;
-                let on = g.open_only;
-                draw_button(frame, p, button, panel, hovered(PanelButton::OpenOnly), on);
-                let color = if on { p.accent } else { p.text_muted };
-                icons::open_files(frame, center(button), color, panel);
+                // 没有打开目录时两个开关宽度为 0，不绘制（见 `PanelParts::new`）。
+                if folder {
+                    let button = parts.ignored_toggle;
+                    let on = g.include_ignored;
+                    draw_button(frame, p, button, panel, hovered(PanelButton::Ignored), on);
+                    let color = if on { p.accent } else { p.text_muted };
+                    icons::ignored_files(frame, center(button), color, panel);
+                    let button = parts.open_toggle;
+                    let on = g.open_only;
+                    draw_button(frame, p, button, panel, hovered(PanelButton::OpenOnly), on);
+                    let color = if on { p.accent } else { p.text_muted };
+                    icons::open_files(frame, center(button), color, panel);
+                }
                 caret
             })
         });

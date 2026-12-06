@@ -1,6 +1,7 @@
 //! 辅助进程的路径、环境变量与启动参数。
 
 use super::*;
+use crate::app::terminal::python::TermPython;
 
 /// 辅助进程的路径：环境变量 `WINC_PTY` 指定的，否则是和主程序放在一起的 `winc-pty`（Windows 上
 /// 是 `winc-pty.exe`；安装包中是 `Contents/MacOS/winc-pty`，开发时是 `target/debug/winc-pty`）。
@@ -124,9 +125,8 @@ pub(in crate::app) fn launch(
     if let Some(at) = winc_backend::locate(&bytes_path(&cwd)) {
         use winc_backend::remote::{Host, Shell};
         // 登录 shell 是 cmd 或 PowerShell 的 Windows 主机：`shell` 是检测到的整条启动命令。
-        if let Some(Host::Windows(login @ (Shell::Cmd | Shell::PowerShell))) =
-            winc_backend::remote::host(&at.target)
-        {
+        let host = winc_backend::remote::host(&at.target);
+        if let Some(Host::Windows(login @ (Shell::Cmd | Shell::PowerShell))) = host {
             return windows_launch(&at, login, shell);
         }
         let ready = crate::app::remote::shell_ready(&at.target);
@@ -134,7 +134,7 @@ pub(in crate::app) fn launch(
         let shell = shell
             .and_then(super::shells::program_path)
             .filter(|path| path.starts_with('/'));
-        return remote_launch(&at, integration, ready, shell.as_deref());
+        return remote_launch(&at, integration, ready, shell.as_deref(), host);
     }
     // Windows 上 `/` 开头的目录来自 WSL 中的 shell，不是 Windows 程序可用的工作目录。
     let cwd = if windows && cwd.first() == Some(&b'/') {
@@ -186,23 +186,26 @@ pub(in crate::app) fn remote_launch(
     integration: Integration,
     ready: bool,
     shell: Option<&str>,
+    host: Option<winc_backend::remote::Host>,
 ) -> Launch {
+    use winc_backend::remote::Host;
+
     // 集成脚本已写到那台主机上（`ready`）时由其中的启动脚本启动 shell（见
     // `winc_pty::scripts`），否则直接启动登录 shell。`shell` 是那台主机上的路径，由调用方
     // 确认过在那台主机上存在。
     let start = match (integration, shell) {
         (Integration::On { prompt, python }, _) if ready => {
-            winc_pty::scripts::remote_command(prompt, python, shell)
+            winc_pty::scripts::remote_command(prompt, python, shell, host == Some(Host::Unix))
         }
         (_, Some(shell)) => format!("exec {} -l", winc_pty::scripts::single_quoted(shell)),
         (_, None) => "exec $SHELL -l".to_owned(),
     };
     // Windows 主机上用 Git Bash 等登录时，目录写成 `C:/…`：那里的 `cd` 接受这种写法。
-    let windows = winc_backend::remote::host(&at.target)
-        .is_some_and(winc_backend::remote::Host::is_windows)
+    let dir = host
+        .is_some_and(Host::is_windows)
         .then(|| winc_backend::host_path::windows_text(&at.path))
-        .flatten();
-    let dir = windows.unwrap_or_else(|| String::from_utf8_lossy(&at.path).into_owned());
+        .flatten()
+        .unwrap_or_else(|| String::from_utf8_lossy(&at.path).into_owned());
     let dir = dir.replace('\'', r"'\''");
     let mut args = terminal_ssh_args(at);
     args.push(format!("cd '{dir}' && {start}"));
@@ -289,18 +292,24 @@ pub(in crate::app) fn terminal_ssh_args(at: &winc_backend::Location) -> Vec<Stri
     args
 }
 
-/// 返回给终端的环境变量；`prompt`、`python` 为假时分别加上 `WINC_PROMPT=0`、`WINC_PYTHON=0`，
-/// 集成脚本据此不替换默认提示符、不加载启动目录中的 Python 环境。
-pub(in crate::app) fn environment(prompt: bool, python: bool) -> Vec<(Vec<u8>, Vec<u8>)> {
+/// 返回给终端的环境变量；`prompt` 为假时加上 `WINC_PROMPT=0`，`python` 不加载环境时加上
+/// `WINC_PYTHON=0`，加载用户选择的环境时用 `WINC_PYTHON_ENV` 写明环境的目录；集成脚本据此决定
+/// 是否替换默认提示符、加载哪个 Python 环境。
+pub(in crate::app) fn environment(prompt: bool, python: &TermPython) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let ours = ["WINC_PROMPT", "WINC_PYTHON", "WINC_PYTHON_ENV"];
     let mut env: Vec<_> = std::env::vars_os()
-        .filter(|(k, _)| k != "WINC_PROMPT" && k != "WINC_PYTHON")
+        .filter(|(k, _)| !ours.iter().any(|name| k == name))
         .map(|(k, v)| (os_bytes(&k), os_bytes(&v)))
         .collect();
     if !prompt {
         env.push((b"WINC_PROMPT".to_vec(), b"0".to_vec()));
     }
-    if !python {
-        env.push((b"WINC_PYTHON".to_vec(), b"0".to_vec()));
+    match python {
+        TermPython::Off => env.push((b"WINC_PYTHON".to_vec(), b"0".to_vec())),
+        TermPython::Found => {}
+        TermPython::Chosen(root) => {
+            env.push((b"WINC_PYTHON_ENV".to_vec(), os_bytes(root.as_os_str())));
+        }
     }
     // 从图形界面启动时没有区域设置：按系统的首选语言补上 `LANG`。系统没有对应的区域数据时
     // 不补，由辅助进程只声明字符编码。

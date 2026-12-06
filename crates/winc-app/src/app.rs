@@ -13,6 +13,7 @@ pub(crate) mod hits;
 mod hover;
 mod input;
 mod lifecycle;
+pub(crate) mod lsp;
 pub(crate) mod preview;
 mod release_notes;
 pub(crate) mod remote;
@@ -35,6 +36,7 @@ use animation::{
     TREE_ANIMATION,
 };
 pub(crate) use diff::{DIFF_TEXT_PAD, DiffParts, DiffTarget, HunkKind, diff_parts};
+pub use editor::PromptKind;
 pub use editor::conflict::{ConflictAction, OverwriteChoice};
 pub use editor::editing::BraceKey;
 pub use editor::folding::FoldMotion;
@@ -54,8 +56,7 @@ pub(crate) use git::commit::{
 };
 pub use hover::Hover;
 pub(crate) use input::context_menu::{
-    CHECK_COLUMN, ICON_COLUMN, MenuIcon, POPUP_PAD, POPUP_TEXT_X, PopupLevel, PopupMenu, PopupRow,
-    folder_level,
+    CHECK_COLUMN, ICON_COLUMN, MenuIcon, POPUP_PAD, PopupLevel, PopupMenu, PopupRow, folder_level,
 };
 pub use input::context_menu::{ContextMenu, MenuButton, MenuCommand};
 pub use input::palette::palette;
@@ -76,12 +77,14 @@ pub(crate) use lifecycle::title_bar::resize_cursor;
 pub(crate) use lifecycle::wallpaper::Layer as WallpaperLayer;
 use lifecycle::window::frame_interval;
 pub(crate) use scroll::ScrollTarget;
-pub(crate) use settings::rulers_text;
 pub(crate) use settings::shortcuts::KeyEdit;
 pub use settings::{DialogCache, SettingsState};
+pub(crate) use settings::{exclude_text, rulers_text};
+pub(crate) use status::install_extension_languages;
 pub(crate) use status::language_picker::LanguageRow;
 pub use status::motion::{StatusEntry, StatusKey, StatusMotion, StatusRow};
 pub use status::status_bar::{StatusItem, indent_label};
+pub(crate) use workspace::aux_tabs::AuxTab;
 pub use workspace::file_drop::DropZone;
 pub use workspace::files::{Pick, PlaceholderAction, TabBar, TabHit};
 pub(crate) use workspace::global::ResultOverflow;
@@ -94,7 +97,8 @@ pub use workspace::picker::{
     PICKER_ICON_X, PICKER_MAX_ROWS, PICKER_PAD, PICKER_ROW, PICKER_TEXT_X, PLACES_FOOTER,
     PlacesGhost,
 };
-pub(crate) use workspace::recent::{Parent, Recent, parents};
+pub use workspace::recent::RecentChange;
+pub(crate) use workspace::recent::{Parent, Recent, parents, recent_host};
 pub use workspace::session::StartAction;
 pub use workspace::tab_drag::{TabDrag, TabSlide};
 pub use workspace::tool_fold::ToolFold;
@@ -146,10 +150,17 @@ type OrderedTask = Box<dyn FnOnce() + Send>;
 /// 后台线程和系统回调（面板、菜单、提示框）送回事件循环的事件。
 #[derive(Debug)]
 pub enum UserEvent {
+    /// 语言服务器有事件等待本窗口处理。
+    Lsp(u64),
+    /// 后台完成服务器查找、项目估算或进程采样。
+    LspTask(Box<lsp::Background>),
+
     /// 弹出打开或另存为面板：提示框中选了需要选择路径的按钮。
     Pick(Pick),
     /// 打开或另存为面板已关闭；取消时路径为 `None`。
     Picked(Pick, Option<PathBuf>),
+    /// 后台启动浏览器的结果以及打开网页时是否有未保存的修改。
+    BrowserOpened(std::io::Result<()>, bool),
     /// 全局搜索产生了新结果，或已搜索完成。
     ///
     /// 搜索是各个工作区各自的：带着发起搜索的那个工作区的下标，结果送到那个工作区去。
@@ -168,6 +179,9 @@ pub enum UserEvent {
     /// 菜单栏的「设置…」（或 ⌘,）被触发；设置已打开时关闭设置。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     OpenSettings,
+    /// macOS 内容视图在按键以外收到的文本提交。
+    #[cfg(target_os = "macos")]
+    NativeText(String),
     /// 菜单栏的「更新日志」被触发。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     OpenReleaseNotes,
@@ -207,13 +221,20 @@ pub enum UserEvent {
     /// X11、Wayland 上系统的深浅色外观变了，交给每个窗口（见 `crate::color_scheme`）。
     #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
     SystemThemeChanged(Theme),
-    /// 后台重新读取了用户主题目录：主题列表和读取中遇到的问题。
-    ThemesLoaded(Box<(Themes, Vec<String>)>),
+    /// 后台读取主题目录的开始时刻、主题列表和读取中遇到的问题。
+    ThemesLoaded(Instant, Box<(Themes, Vec<String>)>),
+    /// 已读取导入主题的扩展清单或配色文件。
+    ThemeImportReady,
     /// 右键菜单中选中一项，参数是 `AppKit` 菜单项的编号（`tag`）。
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     MenuCommand(isize),
+    /// 菜单栏的命令菜单中选中一项，参数是菜单项的编号（见 `App::run_command_menu`）。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    CommandMenu(isize),
     /// 删除确认框中确认了删除，参数是要删除的各个路径，以及是否不经废纸篓直接删除。
     Delete(Vec<PathBuf>, bool),
+    /// 已确认移到回收站的用户主题文件。等待确认时主题列表可能已经重新排序。
+    DeleteTheme(PathBuf),
     /// 「要保存修改吗」提示框中的一个按钮被点击。
     SaveChoice(SaveChoice),
     /// 状态栏路径的目录菜单中选中了一个文件。
@@ -233,11 +254,13 @@ pub enum UserEvent {
     /// 提示框中回答了是否允许运行项目自带的格式化工具。
     ToolChoice(Box<ToolAnswer>),
     /// 确认框中同意运行参数所指的运行配置。
-    RunApproved(Box<winc_config::RunConfig>),
+    RunApproved(Box<terminal::run::RunEntry>),
     /// 提示框中回答了是否信任 Git 仓库（第一个参数）指纹为第二个参数的配置。
     GitTrust(PathBuf, u64, bool),
     /// 已取得用户 shell 的环境，格式化工具在其 `PATH` 中查找。
     FormatterReady,
+    /// 后台已查完一批 WSL 或远端格式化工具。
+    ToolsProbed,
     /// 后台查找定义有新进展。
     Definitions,
     /// 已打开目录中有文件被外部修改。
@@ -247,7 +270,7 @@ pub enum UserEvent {
     /// 新启动的 `winc` 进程交来要打开的目录、文件及其激活令牌（见 [`crate::instance`]）。
     ///
     /// 由应用层决定切换到哪个窗口或新建窗口，并经通道答复是否接收；该事件不会分发到窗口。
-    Launched(crate::instance::Launch, std::sync::mpsc::Sender<bool>),
+    Launched(Box<crate::instance::Launch>, std::sync::mpsc::Sender<bool>),
     /// 系统交来要打开的文件和目录（拖到程序坞图标上、文件管理器中的「打开方式」、
     /// `winc://` 链接）。
     ///
@@ -296,6 +319,8 @@ pub enum UserEvent {
     GitCommit,
     /// 确认框中已确认的回滚：要回滚的文件和回滚的目标。
     GitRollback(Vec<PathBuf>, crate::app::git::commit::RollbackTo),
+    /// 确认框中已确认的放弃勾上的更改：变更列表中的这些文件。
+    GitDiscardChecked(Vec<PathBuf>),
     /// 确认框中确认中止进行中的合并、变基等操作。
     GitAbort,
     /// 确认框里选了跳过：跳过变基、拣选等操作停着的这个提交。
@@ -312,6 +337,8 @@ pub enum UserEvent {
     GitShowLog,
     /// Git 输出有了新的内容：开着的输出标签继续显示。
     GitOutput,
+    /// 正在进行的克隆报告了新的进度。
+    GitProgress,
     /// 提示框中确认提交已勾选的文件并推送。
     GitCommitAndPush,
     /// 「提交并同步」的提示框确认了。
@@ -336,6 +363,8 @@ pub enum UserEvent {
     WatcherStarted,
     /// 到远端主机的连接意外中断。
     RemoteClosed(winc_backend::Target),
+    /// 后台把远端终端里网址的端口转发到了本机，或者没能转发。
+    PortForwarded(Box<remote::ports::Forwarded>),
     /// 一台远端主机的集成脚本和 shell 列表已经准备完；各窗口都收到。
     RemoteShells,
     /// 后台的文件操作（新建、改名、移动、删除）已完成。
@@ -388,6 +417,8 @@ pub enum UserEvent {
     /// 对拖入目录的询问的答复：目录、文件树上的目标目录、是否加为附加目录（否则按落点处理）、
     /// 是否记住这个选择。
     FolderDropped(PathBuf, Option<PathBuf>, bool, bool),
+    /// 确认清空最近列表。
+    ClearRecent,
     /// 后台已计算完一个文档的逐行追溯。
     GitBlame,
     /// 后台已编译完一个 LaTeX 文档。
@@ -408,6 +439,10 @@ pub enum UserEvent {
     Saved,
     /// 后台已读取一个刚打开的文件。
     Loaded,
+    /// 远端文件的十六进制视图在后台取回了一块。
+    HexFetched,
+    /// 远端文件的十六进制视图在后台读完了要复制的字节。
+    HexCopied,
     /// 后台已数好 Markdown 文档的字数。
     Counted,
     /// 后台已写入一批热退出备份。
@@ -424,47 +459,13 @@ pub enum UserEvent {
     ReplaceAllConfirmed(usize),
 }
 
-/// 编辑区顶部输入条的当前用途。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PromptKind {
-    /// 跳转到行（`⌃G`）。
-    GoTo,
-    /// 十六进制视图里转到偏移（`⌃G`）。
-    GoToOffset,
-    /// 储藏改动的说明（可为空）。
-    Stash,
-    /// 储藏这些文件的更改时输入说明。
-    StashFiles(Vec<PathBuf>),
-    /// 新 Git 标签的名称；`at` 为标签指向的提交（完整的提交号）。
-    NewTag { at: String },
-    /// 分支的新名称；`old` 为当前名称。
-    RenameBranch { old: String },
-    /// Vim 模式下查找的模式；`forward` 为真时向后文查找。
-    VimSearch { forward: bool },
-    /// Vim 模式的命令行。
-    VimCommand,
-}
-
-impl PromptKind {
-    /// 是否为 Vim 模式的命令行或查找：输入条显示在状态栏所在的一行。
-    pub fn is_vim(&self) -> bool {
-        matches!(self, Self::VimSearch { .. } | Self::VimCommand)
-    }
-
-    /// 是否输入一段文字（储藏说明、标签名、分支名）：输入条更宽。
-    pub fn takes_text(&self) -> bool {
-        matches!(
-            self,
-            Self::Stash | Self::StashFiles(_) | Self::NewTag { .. } | Self::RenameBranch { .. }
-        )
-    }
-}
-
 /// 键盘焦点所在的区域。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
     Editor,
     Tree,
+    /// 文件树上方的过滤框。
+    TreeFilter,
     /// 查找条的查找输入。
     Search,
     /// 查找条第二行的替换输入。
@@ -493,7 +494,7 @@ pub enum Focus {
     SearchDialog,
     /// 在文件中查找的对话框的文件掩码输入框。
     SearchMask,
-    /// 底部面板「搜索」标签中的结果列表。
+    /// 辅助栏的「搜索」标签中的结果列表。
     SearchDock,
     /// 设置浮层中正在编辑的字体名输入框。
     Setting,
@@ -509,8 +510,10 @@ pub enum Focus {
     CommitList,
     /// 文件视图底部大纲的符号列表。
     Outline,
-    /// 日志标签标题栏的筛选输入框。
+    /// 日志标签列表标题栏的筛选输入框。
     LogFilter,
+    /// 日志标签左侧标题栏的分支、标签搜索输入框。
+    LogBranchSearch,
     /// Git 面板中的日志（面板模式下日志获得焦点时）。
     GitPanel,
     /// 功能对话框（新建工作树）里的输入框。
@@ -639,6 +642,8 @@ enum Drag {
     ///
     /// 面板位于下方时为纵坐标和高度，位于右侧时为横坐标和宽度。
     TerminalDivider {
+        /// 此次拖动所调整的停靠面板。
+        dock: terminal::Dock,
         start: f32,
         size: f32,
     },
@@ -646,6 +651,13 @@ enum Drag {
     GitPanelDivider {
         start: f32,
         size: f32,
+    },
+    /// 按住辅助标签（或文件树下方大纲的标题行）准备拖到另一个辅助栏：按下时的位置；拖出一段
+    /// 距离后 `moving` 为真，松开时放进鼠标下的辅助栏（见 [`App::aux_drop_at`]）。
+    AuxTab {
+        tab: AuxTab,
+        from: (f32, f32),
+        moving: bool,
     },
     /// 拖动大纲标题行的上沿：按下时的纵坐标、符号列表当时的高度（逻辑像素）。
     OutlineDivider {
@@ -657,10 +669,11 @@ enum Drag {
         start_x: f32,
         start_scroll: f32,
     },
-    /// 拖动分栏预览中间的分隔线：按下时的横坐标、源代码一侧当时的宽度（逻辑像素）。
+    /// 拖动分栏预览中间的分隔线：按下时的坐标（左右分栏为横坐标，上下分栏为纵坐标）、在前的
+    /// 一边（左边或上边）当时的宽度或高度（逻辑像素）。
     SplitDivider {
-        start_x: f32,
-        start_left: f32,
+        start: f32,
+        first: f32,
     },
     /// 拖动编辑区窗格之间的第 `index` 道分隔线。
     PaneDivider {
@@ -804,6 +817,8 @@ pub struct App {
     // 编辑器、配置和历史
     /// 打开的文档、工作区、光标和选区。
     pub editor: Editor,
+    /// 本窗口的语言服务器和文档同步状态。
+    pub(crate) lsp: lsp::Manager,
     /// 终端面板（终端模块）。
     pub(crate) terminal: terminal::TerminalPanel,
     /// 终端辅助进程的连接：整个窗口共用一个，各个工作区的终端标签都挂在它上面。
@@ -835,6 +850,8 @@ pub struct App {
     // 外观
     /// 同一进程内各窗口共享的主题列表。
     pub(crate) themes: Arc<Themes>,
+    /// 最近一次在本窗口修改主题文件后重新读取目录的时刻。
+    pub(crate) themes_edited_at: Option<Instant>,
     /// 当前主题的颜色。
     pub palette: Arc<Palette>,
     /// 界面字体和等宽字体的字体、字号。
@@ -937,6 +954,8 @@ pub struct App {
     pub format: FormatState,
     /// `.http` 请求文件中正在发送的请求和各文档的请求行。
     pub(crate) http: editor::http::HttpState,
+    /// 远端文件的十六进制视图在后台读取的要复制的字节。
+    pub(crate) hex_copy: editor::hex::HexCopy,
     /// Git 模块：仓库状态、文件树装饰，以及提交、日志、追溯、分支、合并各视图的状态。
     ///
     /// 模块关闭时为空。
@@ -976,18 +995,6 @@ impl App {
     pub(crate) fn request_redraw(&mut self) {
         self.frame.dirty = true;
         self.fetch_tree();
-    }
-
-    /// 测试用：本帧是否有重绘请求。
-    #[cfg(test)]
-    pub(crate) fn frame_dirty(&self) -> bool {
-        self.frame.dirty
-    }
-
-    /// 测试用：清除重绘请求，便于观察后续操作是否再次请求。
-    #[cfg(test)]
-    pub(crate) fn clear_frame_dirty(&mut self) {
-        self.frame.dirty = false;
     }
 
     /// 在后台线程上执行 `job`，完成后发送事件 `done` 唤醒界面线程处理结果（[`App::finished`]）。
@@ -1087,6 +1094,7 @@ impl App {
             UserEvent::WatcherStarted => self.poll_watchers(),
             UserEvent::FormatPlanned => self.poll_formatting(),
             UserEvent::ToolsPlanned => self.poll_tool_plans(),
+            UserEvent::ThemeImportReady => self.finish_theme_import(),
             UserEvent::FileWorked => self.poll_file_work(),
             UserEvent::GitMergeSides => self.poll_merge_sides(),
             UserEvent::GitLog => self.poll_log(),
@@ -1098,6 +1106,7 @@ impl App {
             UserEvent::TabsPrepared => self.poll_prepared_tabs(),
             UserEvent::Saved => self.poll_saves(),
             UserEvent::Loaded => self.poll_loads(),
+            UserEvent::HexCopied => self.poll_hex_copy(),
             UserEvent::Counted => self.poll_words(),
             UserEvent::BackedUp => self.collect_backups(false),
             UserEvent::Replaced => self.poll_replace_all(),
@@ -1190,7 +1199,14 @@ impl App {
             self.leave_tooltip();
         }
         self.pointer.hover = hover;
-        self.overlays.tooltip.since = hover.has_tooltip().then(Instant::now);
+        if let Hover::InlineBlame(line) = hover {
+            self.request_inline_blame_message(line);
+        }
+        let dismissed =
+            self.overlays.tooltip.lsp_dismissed && matches!(hover, Hover::LspDiagnostic(_));
+        let recent_row = matches!(hover, Hover::PickerRow(_)) && self.overlays.picker.folders;
+        self.overlays.tooltip.since =
+            ((hover.has_tooltip() || recent_row) && !dismissed).then(Instant::now);
         self.overlays.tooltip.pointer_x = self.mouse().0;
         self.overlays.tooltip.shown = false;
         self.request_redraw();
@@ -1206,9 +1222,12 @@ impl App {
         self.release_workspace();
         self.cancel_terminal_tab_drag();
         self.cancel_markdown_block_drag();
+        self.end_lsp_tip_drag();
         self.pointer.drag = Drag::None;
         self.pointer.close_pressed = None;
         self.pointer.control_pressed = None;
+        self.pointer.expand_tab = None;
+        self.end_pane_hold_after_press();
     }
 
     fn reset_blink(&mut self) {

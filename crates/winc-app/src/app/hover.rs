@@ -1,4 +1,4 @@
-//! 鼠标悬停的目标：悬停效果、提示文字与指针样式都按它分派。
+//! 鼠标悬停的目标，用于绘制悬停效果；以及哪些目标悬停片刻后显示提示。
 
 use super::*;
 
@@ -20,7 +20,7 @@ pub enum Hover {
     PickerRow(usize),
     /// 在文件中查找的对话框中的部位。
     SearchDialog(workspace::search_dialog::DialogPart),
-    /// 底部面板「搜索」标签中的部位。
+    /// 辅助栏的「搜索」标签中的部位。
     SearchDock(workspace::search_dialog::DialogPart),
     /// 选择面板里的一个按钮。
     PickerPart(PickerPart),
@@ -45,6 +45,11 @@ pub enum Hover {
     MarkdownLinkText(usize),
     /// 可编辑的 Markdown 预览中图片的把手。
     ImageHandle,
+    /// Markdown 预览中拖动把手上方或下方的插入块按钮。
+    MarkdownInsert(
+        preview::markdown::drag::Element,
+        preview::markdown::drag::InsertSide,
+    ),
     /// Markdown 预览左侧的标题指示条或展开的标题列表。
     MarkdownToc(crate::app::preview::markdown::TocTarget),
     /// PDF 预览右下角工具栏上的按钮。
@@ -53,6 +58,10 @@ pub enum Hover {
     LatexStatus,
     /// 行号栏里 LaTeX 编译出错的红点，参数是行（从 0 起）。
     LatexProblem(usize),
+    /// 悬停在诊断的波浪线或行号标记上。
+    LspDiagnostic(usize),
+    /// 悬停在内联提示的一部分上。
+    Inlay(crate::app::hits::InlaySpot),
     Search(SearchButton),
     TreeRow(usize),
     /// 标签序号，以及是否悬停在该标签的关闭按钮上。
@@ -63,7 +72,7 @@ pub enum Hover {
     /// 右栏开关按钮。
     RightButton,
     /// 编辑区和终端面板之间的间距（拖动可调整面板大小）。
-    TerminalDivider,
+    TerminalDivider(terminal::Dock),
     /// Git 面板中可点击的位置：标题行的标签和按钮、上沿的间距。
     GitPanel(git::panel::PanelHit),
     /// 文件视图中大纲标题行的上沿（上下拖动可调整大纲的高度）。
@@ -143,6 +152,8 @@ pub enum Hover {
     Log(git::log::LogTarget),
     /// 逐行追溯栏中的一行，参数为行序号（从 0 起）。
     Blame(usize),
+    /// 行尾当前行追溯标注，参数为行序号（从 0 起）。
+    InlineBlame(usize),
 }
 
 impl Hover {
@@ -166,12 +177,15 @@ impl Hover {
                 | Hover::Status(
                     StatusItem::Position
                         | StatusItem::Terminal
+                        | StatusItem::OtherTerminal
                         | StatusItem::GitPanel
                         | StatusItem::Remote
                         | StatusItem::Notices
+                        | StatusItem::Lsp
                         | StatusItem::Settings
                 )
                 | Hover::StatusMessage
+                | Hover::Start(StartAction::Recent(_) | StartAction::RecentFile(_))
                 | Hover::TreeMore
                 | Hover::GitPanel(
                     git::panel::PanelHit::ToEditor
@@ -188,6 +202,7 @@ impl Hover {
                 | Hover::RunFile
                 | Hover::Outline(OutlineTarget::FoldAll)
                 | Hover::MarkdownToc(preview::markdown::TocTarget::Pin)
+                | Hover::MarkdownInsert(..)
                 | Hover::MarkdownLink(_)
                 | Hover::MarkdownLinkText(_)
                 | Hover::Search(_)
@@ -216,6 +231,8 @@ impl Hover {
                 | Hover::Log(
                     git::log::LogTarget::CopyOid
                         | git::log::LogTarget::Refresh
+                        | git::log::LogTarget::DetailsToggle
+                        | git::log::LogTarget::FilesFoldAll
                         | git::log::LogTarget::Avatar(_)
                         | git::log::LogTarget::Row(_)
                         | git::log::LogTarget::File(_)
@@ -223,7 +240,13 @@ impl Hover {
                         | git::log::LogTarget::BranchRow(_)
                 )
                 | Hover::Blame(_)
-                | Hover::PickerPart(PickerPart::Pull | PickerPart::Push | PickerPart::Fetch)
+                | Hover::InlineBlame(_)
+                | Hover::PickerPart(
+                    PickerPart::Pull
+                        | PickerPart::Push
+                        | PickerPart::Fetch
+                        | PickerPart::DockPlaces
+                )
                 | Hover::Combined(
                     git::combined::CombinedHit::OpenFile(_)
                         | git::combined::CombinedHit::OpenDiff(_)
@@ -238,9 +261,11 @@ impl Hover {
                         | CommitTarget::History(HistoryTarget::Log | HistoryTarget::Commit(_))
                         | CommitTarget::Sync
                         | CommitTarget::Location
+                        | CommitTarget::StashDropAll
                         | CommitTarget::WorktreeNew
                         | CommitTarget::WorktreeMenu(_)
                         | CommitTarget::Refresh
+                        | CommitTarget::CollapseAll
                         | CommitTarget::More
                         | CommitTarget::Commit
                         | CommitTarget::CommitMenu
@@ -272,14 +297,20 @@ impl Hover {
                         | DiffTarget::Collapse
                         | DiffTarget::FilesToggle
                         | DiffTarget::FilesLayout
+                        | DiffTarget::FilesFoldAll
                         | DiffTarget::File(_)
                         | DiffTarget::Revert(_)
                         | DiffTarget::Include(_)
                         | DiffTarget::IncludeLine(..)
                 )
-                | Hover::Merge(git::merge::MergeTarget::Previous | git::merge::MergeTarget::Next)
+                | Hover::Merge(
+                    git::merge::MergeTarget::Previous
+                        | git::merge::MergeTarget::Next
+                        | git::merge::MergeTarget::BlameCell(..)
+                )
                 | Hover::LatexStatus
                 | Hover::LatexProblem(_)
+                | Hover::LspDiagnostic(_)
         )
     }
 }

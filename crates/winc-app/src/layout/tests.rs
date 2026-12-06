@@ -1,5 +1,4 @@
-//! `layout` 的测试：命中的区域取靠前一条，快速打开面板与查找条的绘制位置点击相容，文件树与侧栏
-//! 在动画中的位置，拖动分隔条不回跳，滑块与滚动的换算，设置页的搜索框与整页布局一致。
+//! `layout` 的测试：命中的区域取靠前一条。
 
 use super::*;
 use winc_config::Panel;
@@ -67,7 +66,7 @@ fn the_chrome_height_matches_the_parts() {
         for details in [0.0_f32, 1.0] {
             for summary in [false, true] {
                 let rect = Rect::new(0.0, 0.0, 720.0, 400.0);
-                let parts = PanelParts::new(rect, replace, details, summary, (24.0, 24.0));
+                let parts = PanelParts::new(rect, replace, details, summary, (24.0, 24.0), true);
                 let chrome = PanelParts::chrome(replace, details, summary, (24.0, 24.0));
                 assert_eq!(
                     parts.results.y - rect.y,

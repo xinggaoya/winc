@@ -37,6 +37,8 @@ pub(crate) struct WorkspaceSlot {
     pub global: GlobalSearch,
     /// 大纲的状态。
     pub outline: OutlineState,
+    /// 「在文件中查找的对话框」的状态：结果标签、书签标签和它们所在的一侧。
+    pub search_dialog: workspace::search_dialog::SearchDialog,
 }
 
 impl WorkspaceSlot {
@@ -57,6 +59,7 @@ impl WorkspaceSlot {
             tree: workspace::tree::TreeState::default(),
             global: GlobalSearch::default(),
             outline: OutlineState::default(),
+            search_dialog: workspace::search_dialog::SearchDialog::default(),
         }
     }
 }
@@ -141,7 +144,7 @@ impl App {
         if index == self.workspaces.active {
             return f(self);
         }
-        // 现场有七样，换的时候一样不能少（见 [`switch::swap_scene`]）。
+        // 现场有八样，换的时候一样不能少（见 [`switch::swap_scene`]）。
         let slot = &mut self.workspaces.slots[index];
         let mut editor = std::mem::take(&mut slot.editor);
         let mut git = std::mem::take(&mut slot.git);
@@ -150,6 +153,7 @@ impl App {
         let mut tree = std::mem::take(&mut slot.tree);
         let mut global = std::mem::take(&mut slot.global);
         let mut outline = std::mem::take(&mut slot.outline);
+        let mut search_dialog = std::mem::take(&mut slot.search_dialog);
         super::switch::swap_scene(
             &mut editor,
             &mut self.editor,
@@ -165,6 +169,8 @@ impl App {
             &mut self.panels.global,
             &mut outline,
             &mut self.panels.outline,
+            &mut search_dialog,
+            &mut self.search_dialog,
         );
         let result = f(self);
         super::switch::swap_scene(
@@ -182,6 +188,8 @@ impl App {
             &mut self.panels.global,
             &mut outline,
             &mut self.panels.outline,
+            &mut search_dialog,
+            &mut self.search_dialog,
         );
         let slot = &mut self.workspaces.slots[index];
         slot.editor = editor;
@@ -190,6 +198,7 @@ impl App {
         slot.run = run;
         slot.tree = tree;
         slot.global = global;
+        slot.search_dialog = search_dialog;
         slot.outline = outline;
         result
     }

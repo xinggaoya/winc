@@ -27,7 +27,8 @@ fn long_change_app(name: &str, flat: bool, dark: bool) -> (App, PathBuf, CommitN
         ..Status::default()
     });
     app.git.commit.set_flat(flat);
-    app.git.commit.names.animate_without_window = true;
+    // 离屏测试没有窗口，改动列表的名字仍要能播放过渡。
+    app.git.commit.names.force_animation();
     app.panels.sidebar.view = Panel::Commit;
     paint(&mut app);
     let row = app
@@ -69,7 +70,6 @@ fn git_overflow_row_covers_the_splitter_on_a_hovered_file_row() {
         let y = row.y + row.h / 2.0;
         app.on_mouse_move(row.x + 120.0, y);
         paint(&mut app);
-        app.git.commit.names.finish();
         paint(&mut app);
         let spill = app.git.commit.overflow.and_then(|o| o.spill).unwrap();
         let splitter = app.layout.splitter;
@@ -116,6 +116,7 @@ fn git_overflow_retraction_leaves_no_filename_over_the_editor_during_resize() {
             let y = row.y + row.h / 2.0;
             app.on_mouse_move(row.x + 120.0, y);
             paint(&mut app);
+            // 过渡刚开头，先跳到终态，全名才画得出来。
             app.git.commit.names.finish();
             paint(&mut app);
             assert!(

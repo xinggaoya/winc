@@ -14,6 +14,7 @@ pub(in crate::app) fn swap_slot(app: &mut App, index: usize) {
         terminal,
         run,
         panels,
+        search_dialog,
         workspaces,
         ..
     } = app;
@@ -35,6 +36,8 @@ pub(in crate::app) fn swap_slot(app: &mut App, index: usize) {
         &mut panels.global,
         &mut slot.outline,
         &mut panels.outline,
+        &mut slot.search_dialog,
+        search_dialog,
     );
     // 名字跟着现场一起收进格子：用户给这一组起了名字时，标签上显示的是新名字。
     if let Some(workspace) = slot.editor.workspace.as_ref() {
@@ -46,8 +49,8 @@ pub(in crate::app) fn swap_slot(app: &mut App, index: usize) {
 
 /// 把工作区的一份现场与窗口里的对调。
 ///
-/// 现场有七样：编辑器、Git、终端、运行配置、文件树、全局搜索、大纲。少了哪一样，它就不跟着
-/// 工作区走了：切回那个工作区时它还是上一个工作区的样子。
+/// 现场有八样：编辑器、Git、终端、运行配置、文件树、全局搜索、大纲和「在文件中查找的对话框」。
+/// 少了哪一样，它就不跟着工作区走了：切回那个工作区时它还是上一个工作区的样子。
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn swap_scene(
     editor: &mut Editor,
@@ -64,6 +67,8 @@ pub(in crate::app) fn swap_scene(
     other_global: &mut GlobalSearch,
     outline: &mut OutlineState,
     other_outline: &mut OutlineState,
+    search_dialog: &mut workspace::search_dialog::SearchDialog,
+    other_search_dialog: &mut workspace::search_dialog::SearchDialog,
 ) {
     std::mem::swap(editor, other_editor);
     std::mem::swap(git, other_git);
@@ -72,6 +77,7 @@ pub(in crate::app) fn swap_scene(
     std::mem::swap(tree, other_tree);
     std::mem::swap(global, other_global);
     std::mem::swap(outline, other_outline);
+    std::mem::swap(search_dialog, other_search_dialog);
 }
 
 impl App {
@@ -193,7 +199,7 @@ impl App {
         let query = self.panels.global.query.text().to_owned();
         let searching = self.search_open();
         // 终端面板开着时也一并开着：面板是窗口的样子，与目录无关。
-        let terminal_open = self.terminal.open;
+        let terminal_open = self.terminal.primary.open;
         // 先把当前工作区的现场收进它自己的格子。
         // 收进格子之前把没写盘的备份写完：未保存的内容不会只存在于内存里。
         self.back_up_workspaces(false);

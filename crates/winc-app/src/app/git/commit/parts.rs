@@ -16,13 +16,14 @@ impl App {
         let panel = self.panel_card(winc_config::Panel::Commit);
         let header = Rect::new(panel.x, panel.y, panel.w, PANEL_HEADER);
         let tool = |i: usize| {
-            let x = header.right() - 8.0 - (3 - i) as f32 * TOOL;
+            let x = header.right() - 8.0 - (4 - i) as f32 * TOOL;
             Rect::new(x, header.y + (header.h - TOOL) / 2.0, TOOL, TOOL)
         };
         let tools = [
             (tool(0), CommitTarget::Log),
             (tool(1), CommitTarget::Refresh),
-            (tool(2), CommitTarget::More),
+            (tool(2), CommitTarget::CollapseAll),
+            (tool(3), CommitTarget::More),
         ];
         let inner_x = panel.x + MARGIN;
         let inner_w = (panel.w - 2.0 * MARGIN).max(0.0);
