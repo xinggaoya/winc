@@ -507,15 +507,9 @@ fn widen(app: &mut App) {
     resize(app, 1800.0, SIZE.1);
 }
 
-/// 把窗口改矮：右栏里的面板与窗口一样高，窗口矮时面板里的列表放不下几行。
-fn shorten(app: &mut App) {
-    resize(app, SIZE.0, 460.0);
-}
-
 /// 把离屏界面的窗口改为 `size`（逻辑像素）并重新布局。
 fn resize(app: &mut App, width: f32, height: f32) {
-    app.frame.renderer =
-        Some(Renderer::offscreen(width, height, SCALE, app.palette.frame_bg).unwrap());
+    app.frame.renderer = Some(offscreen(app, (width, height), SCALE));
     app.relayout();
     app.clamp_scroll();
 }

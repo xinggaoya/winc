@@ -862,6 +862,8 @@ fn merge_review_app(name: &str, dark: bool) -> Option<(App, PathBuf)> {
     }
     app.press_log(LogTarget::Row(0));
     paint(&mut app);
+    // 三栏审阅要编辑区放得下三栏，本仓库的左右两栏各占去一截：窗口宽一些才放得下。
+    widen(&mut app);
     app.press_log(LogTarget::File(0));
     Some((app, dir))
 }

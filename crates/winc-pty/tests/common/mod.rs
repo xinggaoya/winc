@@ -364,6 +364,44 @@ impl Client {
         }
     }
 
+    /// 请求回滚缓冲中的所有行，等回答收齐。
+    ///
+    /// 回答按请求编号带回来，行多时分多条发送：编号对不上的回答是上一次请求剩下的分条，
+    /// 跳过等下一次；编号对上了就接着收，直到最后一条。
+    ///
+    /// # Panics
+    ///
+    /// 超过 [`WAIT`] 还没收到回答时 panic。
+    pub fn history(&mut self, tab: u16, id: u32) -> Vec<Line> {
+        self.send(ToHelper::History {
+            tab,
+            id,
+            start: 0,
+            end: u64::MAX,
+        });
+        let mut lines = Vec::new();
+        loop {
+            let message = self.until(|_, m| matches!(m, FromHelper::History { .. }));
+            let FromHelper::History {
+                id: got,
+                lines: part,
+                more,
+                ..
+            } = message
+            else {
+                unreachable!()
+            };
+            if got != id {
+                // 上一次请求剩下的分条：不是这次的回答，接着等。
+                continue;
+            }
+            lines.extend(part);
+            if !more {
+                return lines;
+            }
+        }
+    }
+
     /// 等到辅助进程报退出，返回退出码。
     ///
     /// # Panics

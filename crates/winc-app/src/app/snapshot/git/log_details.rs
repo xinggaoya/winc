@@ -422,6 +422,8 @@ fn the_log_file_trees_fold_and_unfold_all_dirs() {
     app.git_refresh();
     app.run_action(Action::GitShowLog);
     paint(&mut app);
+    // 差异的文件栏在编辑区左边：本仓库的左右两栏各占去一截，窗口宽一些才放得下。
+    widen(&mut app);
     app.select_log_row(0);
     paint(&mut app);
     let shown = app.log_file_order().len();

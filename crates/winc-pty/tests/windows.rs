@@ -110,33 +110,30 @@ fn the_system_console_keeps_the_scrollback_across_resizes() {
     };
     for size in [tall, SIZE] {
         c.send(ToHelper::Resize { tab: 1, size });
-        // 系统的 ConPTY 改尺寸后异步重画，用时不定：等输出停下来，重画完再改下一次。
-        c.until(|_, m| matches!(m, FromHelper::Frame { .. }));
+        // 系统的 ConPTY 改尺寸后异步重画，用时不定：等它重画完（整屏的帧），再等输出停下来。
+        c.until(|_, m| matches!(m, FromHelper::Frame { frame, .. } if frame.full));
         c.until_quiet(Duration::from_millis(500));
     }
-    // 历史行的回答之前的帧都已用上；问两次，等重画产生的帧都到齐。
-    let mut history = Vec::new();
-    for id in 0..2 {
-        c.send(ToHelper::History {
-            tab: 1,
-            id,
-            start: 0,
-            end: u64::MAX,
-        });
-        if let FromHelper::History { lines, .. } =
-            c.until(|_, m| matches!(m, FromHelper::History { .. }))
-        {
-            history = lines;
+    // 系统的 ConPTY 改尺寸后重画与回滚缓冲的补齐有先后：问一次可能早了几行，反复问，等齐为止。
+    let deadline = Instant::now() + WAIT;
+    let mut id = 0;
+    loop {
+        let history = c.history(1, id);
+        id += 1;
+        let text: Vec<String> = history
+            .iter()
+            .chain(&c.screen)
+            .map(|l| l.trimmed().to_string())
+            .collect();
+        let missing: Vec<String> = (1..=20)
+            .map(|i| format!("item-{i:02}"))
+            .filter(|item| !text.iter().any(|line| line == item))
+            .collect();
+        if missing.is_empty() {
+            break;
         }
-    }
-    let text: Vec<&str> = history
-        .iter()
-        .chain(&c.screen)
-        .map(|l| l.trimmed())
-        .collect();
-    for i in 1..=20 {
-        let item = format!("item-{i:02}");
-        assert!(text.contains(&item.as_str()), "{item} 不见了：{text:?}");
+        assert!(Instant::now() < deadline, "等不到 {missing:?}：{text:?}");
+        c.until_quiet(Duration::from_millis(200));
     }
 }
 
