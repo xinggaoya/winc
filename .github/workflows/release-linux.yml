@@ -115,12 +115,15 @@ jobs:
           dpkg-deb --contents target/"$TARGET"/release/bundle/deb/*.deb | tee "$RUNNER_TEMP/deb-contents"
           grep -q ./usr/bin/winc-pty "$RUNNER_TEMP/deb-contents"
           grep -q ./usr/bin/winc "$RUNNER_TEMP/deb-contents"
-          grep -q ./usr/lib/winc/winc-server-Linux-x86_64 "$RUNNER_TEMP/deb-contents"
-          grep -q ./usr/lib/winc/winc-server-Linux-aarch64 "$RUNNER_TEMP/deb-contents"
-          grep -q ./usr/lib/winc/winc-server-Darwin-arm64 "$RUNNER_TEMP/deb-contents"
-          grep -q ./usr/lib/winc/winc-server-Darwin-x86_64 "$RUNNER_TEMP/deb-contents"
-          grep -q ./usr/lib/winc/winc-server-Windows-x86_64 "$RUNNER_TEMP/deb-contents"
-          grep -q ./usr/lib/winc/winc-server-Windows-aarch64 "$RUNNER_TEMP/deb-contents"
+          # The remote servers are downloaded when a host needs one; the app records them.
+          if grep -q './usr/lib/winc/winc-server-' "$RUNNER_TEMP/deb-contents"; then
+            echo "::error::the Debian package still bundles the remote servers"
+            exit 1
+          fi
+          workdir="$(mktemp -d)"
+          trap 'rm -rf "$workdir"' EXIT
+          dpkg-deb --extract target/"$TARGET"/release/bundle/deb/*.deb "$workdir"
+          LC_ALL=C grep -aqE 'Linux-x86_64:[0-9]+:[0-9a-f]{64}' "$workdir/usr/bin/winc"
       - name: Stage release assets
         run: |
           node release/common/collect-assets.mjs --platform "$PLATFORM" \
