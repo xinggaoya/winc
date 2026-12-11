@@ -108,6 +108,10 @@ notes live in [upstream Releases](https://github.com/DEEIX-AI/Winc/releases) and
 - 系统的 ConPTY 改完尺寸后重画有先后，回滚缓冲里的行可能晚几步才补齐；端到端测试改为按请求
   编号收齐回答，反复问直到行齐了为止。
 - 源码文件超过 1500 行的检查（`xtask`）：同步上游后有三个文件超了上限，拆成子模块。
+- 远端主机上的终端启动命令里，目录只加一层引号：原先外面还包了一层，远端主机认不出这个
+  目录，终端起不来。
+- 焦点只由 `set_focus` 改写：文件树、提交视图、工作区切换、关闭全局搜索与载入日志差异这几处
+  改走 `set_focus`，焦点与输入框的对应由 `settle_focus` 一并核对。
 
 ## 与上游的关系 / Relation to upstream
 
