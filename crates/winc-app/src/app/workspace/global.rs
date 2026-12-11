@@ -562,7 +562,7 @@ impl App {
     pub(in crate::app) fn close_global_search(&mut self) {
         self.panels.global.open = false;
         if self.focus_in_search() {
-            self.focus = Focus::Editor;
+            self.set_focus(Focus::Editor);
         }
         self.ime.field_preedit.clear();
         self.relayout();

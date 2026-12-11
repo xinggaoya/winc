@@ -214,7 +214,7 @@ pub(in crate::app) fn remote_launch(
     let start = host_env::with_posix_env(start, &at.target);
     let dir = winc_pty::scripts::single_quoted(&posix_dir(at, host));
     let mut args = terminal_ssh_args(at);
-    args.push(format!("cd '{dir}' && {start}"));
+    args.push(format!("cd {dir} && {start}"));
     Launch {
         program: Some(b"ssh".to_vec()),
         args: args.into_iter().map(String::into_bytes).collect(),

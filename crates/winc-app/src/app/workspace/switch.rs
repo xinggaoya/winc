@@ -153,7 +153,7 @@ impl App {
     /// 切换工作区之后：把与当前目录有关的东西重新挂接（监视目录、Git、终端尺寸）。
     fn after_workspace_switch(&mut self) {
         self.reset_folder_views();
-        self.focus = Focus::Editor;
+        self.set_focus(Focus::Editor);
         // 目录变了：监视程序和 Git 的仓库跟着换。
         let git_root = self.git.root.clone();
         self.watch_folder();

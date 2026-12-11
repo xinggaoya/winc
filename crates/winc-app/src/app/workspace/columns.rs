@@ -157,8 +157,11 @@ impl App {
 
         self.set_sidebar_view(panel);
         match panel {
-            Panel::Files => self.focus = Focus::Tree,
-            Panel::Commit => self.focus = self.commit_view_focus(),
+            Panel::Files => self.set_focus(Focus::Tree),
+            Panel::Commit => {
+                let focus = self.commit_view_focus();
+                self.set_focus(focus);
+            }
             // 全局搜索已在上面返回。
             Panel::Search => {}
         }
