@@ -33,6 +33,7 @@ pub(crate) mod project;
 pub(super) mod recent;
 pub(crate) mod search_dialog;
 pub(super) mod session;
+mod startup_view;
 pub(super) mod switch;
 pub(super) mod tab_drag;
 pub(crate) mod tab_names;

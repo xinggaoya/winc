@@ -1,4 +1,4 @@
-//! 编辑区的配置项的读写规则。
+//! `editor` 一节配置项的读写规则。
 
 use super::*;
 
@@ -97,11 +97,38 @@ pub(super) const EDITOR: &[Field] = &[
         },
     },
     bool_field!("hotExit", hot_exit),
+    bool_field!("closeWithoutSaving", close_without_saving),
     bool_field!("confirmClose", confirm_close),
     bool_field!("quitOnLastWindowClose", quit_on_last_window_close),
     bool_field!("closeWhenEmpty", close_when_empty),
     bool_field!("restoreFolder", restore_folder),
-    bool_field!("newFileOnStartup", new_file_on_startup),
+    Field {
+        key: "startupView",
+        read: |config, value, name, problems| {
+            config.startup_view = match value {
+                Json::String(view) if view == "startPage" => Some(StartupView::StartPage),
+                Json::String(view) if view == "newFile" => Some(StartupView::NewFile),
+                Json::String(view) if view == "terminal" => Some(StartupView::Terminal),
+                // 旧键 `newFileOnStartup` 的开关值。
+                Json::Bool(true) => Some(StartupView::NewFile),
+                Json::Bool(false) => Some(StartupView::StartPage),
+                _ => {
+                    problems.push(t!("config-startup-view-invalid", name = name));
+                    None
+                }
+            };
+        },
+        write: |config| {
+            let value = match config.startup_view? {
+                StartupView::StartPage => "startPage",
+                StartupView::NewFile => "newFile",
+                StartupView::Terminal => "terminal",
+            };
+            Some(Json::String(value.into()))
+        },
+    },
+    bool_field!("recordRecentFolders", record_recent_folders),
+    bool_field!("recordRecentFiles", record_recent_files),
     string_field!("defaultLanguage", default_language),
     Field {
         key: "extensionLanguages",
@@ -116,6 +143,7 @@ pub(super) const EDITOR: &[Field] = &[
     },
     bool_field!("detectLanguageOnPaste", detect_language_on_paste),
     bool_field!("openFolderInNewWindow", open_folder_in_new_window),
+    bool_field!("openFilesInNewWindow", open_files_in_new_window),
     Field {
         key: "dropFolder",
         read: |config, value, name, problems| {
@@ -169,6 +197,9 @@ pub(super) const EDITOR: &[Field] = &[
     bool_field!("minimap", minimap),
     bool_field!("markUnsavedChanges", mark_unsaved_changes),
     bool_field!("renderLineEndings", render_line_endings),
+    bool_field!("inlineDiagnostics", inline_diagnostics),
+    bool_field!("hoverAbove", hover_above),
+    bool_field!("colorDecorators", color_decorators),
     Field {
         key: "bracketPairGuides",
         read: |config, value, name, problems| {
@@ -221,6 +252,7 @@ pub(super) const EDITOR: &[Field] = &[
         read: |config, value, name, problems| {
             config.render_whitespace = match value.as_str() {
                 Some("none") => Some(RenderWhitespace::None),
+                Some("boundary") => Some(RenderWhitespace::Boundary),
                 Some("selection") => Some(RenderWhitespace::Selection),
                 Some("leading") => Some(RenderWhitespace::Leading),
                 Some("trailing") => Some(RenderWhitespace::Trailing),
@@ -234,6 +266,7 @@ pub(super) const EDITOR: &[Field] = &[
         write: |config| {
             let value = match config.render_whitespace? {
                 RenderWhitespace::None => "none",
+                RenderWhitespace::Boundary => "boundary",
                 RenderWhitespace::Selection => "selection",
                 RenderWhitespace::Leading => "leading",
                 RenderWhitespace::Trailing => "trailing",

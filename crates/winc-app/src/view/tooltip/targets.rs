@@ -1,6 +1,8 @@
 //! 各处悬停提示的文字：按悬停的东西给出提示的内容。
 
 use super::*;
+use crate::app::{OutlineTarget, ResultRow, SyncState};
+use crate::layout::{PanelButton, PanelTool, RowAction, SearchButton};
 
 /// 返回面板内按钮的悬停提示（按钮矩形和提示文本）；没有提示时返回 `None`。
 pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
@@ -197,25 +199,38 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
         // 同步控件上没有文字，要做的事写在这里。
         Hover::Commit(target @ CommitTarget::Sync) => {
             let rect = app.hits.commit.iter().find(|(_, t)| *t == target)?.0;
-            let upstream = (app.git.branches.iter())
-                .find(|b| b.current)
+            let current = app.git.branches.iter().find(|b| b.current);
+            let upstream = current
                 .and_then(|b| b.upstream.as_deref())
                 .unwrap_or_default();
+            let target = app.git.push_target.as_deref().unwrap_or(upstream);
             let label = match (app.git.branch.running.as_deref(), app.git_sync_state()) {
                 (Some(task), _) => t!("workspace-status-branch-running", task = task),
-                (None, SyncState::Publish) => t!("git-tip-publish").to_owned(),
+                (None, SyncState::Publish) => {
+                    match current.and_then(|b| app.publish_elsewhere(&b.name)) {
+                        Some(target) => t!("git-tip-publish-to", target = target),
+                        None => t!("git-tip-publish").to_owned(),
+                    }
+                }
                 (None, SyncState::InSync) => t!("git-tip-in-sync", upstream = upstream),
                 (None, SyncState::Push(count)) => {
-                    t!("git-tip-push", count = count, upstream = upstream)
+                    t!("git-tip-push", count = count, target = target)
                 }
                 (None, SyncState::Pull(count)) => {
                     t!("git-tip-pull", count = count, upstream = upstream)
                 }
-                (None, SyncState::Both { ahead, behind }) => t!(
+                (None, SyncState::Both { ahead, behind }) if target == upstream => t!(
                     "git-tip-both",
                     ahead = ahead,
                     behind = behind,
                     upstream = upstream
+                ),
+                (None, SyncState::Both { ahead, behind }) => t!(
+                    "git-tip-both-to",
+                    ahead = ahead,
+                    behind = behind,
+                    upstream = upstream,
+                    target = target
                 ),
                 (None, SyncState::NoRemote | SyncState::Hidden) => t!("git-tip-fetch").to_owned(),
             };
@@ -281,6 +296,24 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
         }
         Hover::Merge(target) => crate::view::git::merge::tooltip(app, target),
         // 工作区标签：写明是哪个项目、在哪个主机上、完整路径。
+        // 右栏开关：显示或隐藏右栏。
+        Hover::RightButton => Some((
+            app.layout.right_button,
+            t!("workspace-tip-right-column").to_owned(),
+        )),
+        // 工作区标签条上的按钮：关闭这个工作区、列出全部工作区、打开项目。
+        Hover::WorkspaceClose(index) => {
+            let chip = app.workspace_bar.chips.iter().find(|c| c.index == index)?;
+            Some((chip.close, t!("workspace-tip-close-workspace").to_owned()))
+        }
+        Hover::WorkspaceList => Some((
+            app.workspace_bar.list?,
+            t!("workspace-tip-workspace-list").to_owned(),
+        )),
+        Hover::AddWorkspace => Some((
+            app.workspace_bar.add,
+            t!("workspace-tip-add-workspace").to_owned(),
+        )),
         Hover::Workspace(index) => {
             // 附属工作树：写明是哪个仓库的工作树、在哪里（标签上写的是工作树自己的目录名）。
             if index == app.workspaces.active

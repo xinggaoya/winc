@@ -1,4 +1,4 @@
-//! `layout` 的测试：命中的区域取靠前一条。
+//! `layout` 的测试：折行时标点的处理。
 
 use super::*;
 use winc_config::Panel;
@@ -10,7 +10,7 @@ fn compute(
     height: f32,
     panel_width: f32,
     shown: f32,
-    search_rows: usize,
+    search_rows: (f32, f32),
     picker_rows: usize,
     gutter_width: f32,
     status_height: f32,
@@ -35,7 +35,7 @@ fn compute_with(
     height: f32,
     panel_width: f32,
     shown: f32,
-    search_rows: usize,
+    search_rows: (f32, f32),
     picker_rows: usize,
     search_height: f32,
     gutter_width: f32,
@@ -55,6 +55,7 @@ fn compute_with(
         search_height,
         gutter_width,
         status_height,
+        0.0,
     )
 }
 
@@ -81,10 +82,29 @@ fn the_chrome_height_matches_the_parts() {
 /// 全局搜索卡片浮在编辑区顶部居中，宽度不超过编辑区；高度为 0 时没有卡片。
 #[test]
 fn the_search_card_sits_at_the_top_of_the_editor() {
-    let layout = compute(1000.0, 600.0, 260.0, 1.0, 0, 0, 40.0, STATUS_HEIGHT);
+    let layout = compute(
+        1000.0,
+        600.0,
+        260.0,
+        1.0,
+        (0.0, 0.0),
+        0,
+        40.0,
+        STATUS_HEIGHT,
+    );
     assert_eq!(layout.search_card, Rect::default());
 
-    let layout = compute_with(1000.0, 600.0, 260.0, 1.0, 0, 0, 320.0, 40.0, STATUS_HEIGHT);
+    let layout = compute_with(
+        1000.0,
+        600.0,
+        260.0,
+        1.0,
+        (0.0, 0.0),
+        0,
+        320.0,
+        40.0,
+        STATUS_HEIGHT,
+    );
     let card = layout.search_card;
     assert_eq!(card.y, layout.editor.y + 8.0);
     assert_eq!(card.h, 320.0);
@@ -93,15 +113,21 @@ fn the_search_card_sits_at_the_top_of_the_editor() {
     assert_eq!(card.w, SEARCH_DIALOG_WIDTH.min(layout.editor.w - 48.0));
 }
 
+/// 结束标点不放在行首，开始括号不留在行尾；每个字符按 1 个单位宽计算。
 #[test]
-fn hit_takes_the_first_region_under_the_point() {
-    let regions = [
-        (Rect::new(0.0, 0.0, 10.0, 10.0), 'a'),
-        (Rect::new(5.0, 5.0, 10.0, 10.0), 'b'),
-    ];
-    assert_eq!(hit(&regions, 7.0, 7.0), Some('a'));
-    assert_eq!(hit(&regions, 12.0, 12.0), Some('b'));
-    assert_eq!(hit(&regions, 30.0, 30.0), None);
+fn wrapped_text_keeps_punctuation_with_its_neighbours() {
+    for (text, width, lines) in [
+        ("你好，世界。", 2.0, &["你", "好，", "世", "界。"][..]),
+        ("运行（测试）完成", 3.0, &["运行", "（测", "试）完", "成"]),
+        (
+            "已开启「Python」插件",
+            9.0,
+            &["已开启", "「Python」插", "件"],
+        ),
+    ] {
+        let wrapped = wrap::wrap_text(text, width, |s| s.chars().count() as f32);
+        assert_eq!(wrapped, lines, "{text}");
+    }
 }
 
 #[test]
@@ -266,16 +292,26 @@ fn folding_tools_slide_into_more() {
 #[test]
 fn the_sidebar_toggle_stays_next_to_the_traffic_lights() {
     // 侧栏展开、收起、动画途中，开关都在同一个位置：图标可见的左边缘与红绿灯右端相隔
-    // `LIGHTS_GAP`；macOS 26 的红绿灯右端是 80。
-    let layouts = [1.0, 0.5, 0.1, 0.0]
-        .map(|shown| compute(1000.0, 600.0, 260.0, shown, 0, 0, 40.0, STATUS_HEIGHT));
+    // `LEFT_BUTTONS_GAP`；macOS 26 的红绿灯右端是 80。
+    let layouts = [1.0, 0.5, 0.1, 0.0].map(|shown| {
+        compute(
+            1000.0,
+            600.0,
+            260.0,
+            shown,
+            (0.0, 0.0),
+            0,
+            40.0,
+            STATUS_HEIGHT,
+        )
+    });
     for l in &layouts {
         assert_eq!(l.sidebar_button, layouts[0].sidebar_button);
     }
     let toggle = layouts[0].sidebar_button.x + (BUTTON - icons::SIDEBAR_WIDTH) / 2.0;
     if cfg!(target_os = "macos") {
         assert_eq!(traffic_lights_end(), 80.0);
-        assert_eq!(toggle, 80.0 + LIGHTS_GAP);
+        assert_eq!(toggle, 80.0 + LEFT_BUTTONS_GAP);
     }
 
     // 侧栏收起时标签从开关右边开始。
@@ -285,12 +321,21 @@ fn the_sidebar_toggle_stays_next_to_the_traffic_lights() {
 
 #[test]
 fn hidden_sidebar_moves_button_next_to_traffic_lights() {
-    let layout = compute(1000.0, 600.0, 260.0, 0.0, 0, 0, 40.0, STATUS_HEIGHT);
+    let layout = compute(
+        1000.0,
+        600.0,
+        260.0,
+        0.0,
+        (0.0, 0.0),
+        0,
+        40.0,
+        STATUS_HEIGHT,
+    );
     assert!(layout.sidebar.right() <= 0.0);
     assert_eq!(layout.editor.x, ISLAND_MARGIN);
     assert_eq!(
         layout.sidebar_button.x,
-        first_button_x(icons::SIDEBAR_WIDTH)
+        first_button_x(icons::SIDEBAR_WIDTH, 0.0)
     );
     assert!(layout.tabs.x > layout.sidebar_button.right());
     // 顶栏右端不放按钮，标签栏延伸到编辑区卡片的右端，只留出边距。
@@ -304,10 +349,46 @@ fn hidden_sidebar_moves_button_next_to_traffic_lights() {
 
 #[test]
 fn sidebar_slides_during_animation() {
-    let open = compute(1000.0, 600.0, 260.0, 1.0, 0, 0, 40.0, STATUS_HEIGHT);
-    let half = compute(1000.0, 600.0, 260.0, 0.5, 0, 0, 40.0, STATUS_HEIGHT);
-    let tiny = compute(1000.0, 600.0, 260.0, 0.1, 0, 0, 40.0, STATUS_HEIGHT);
-    let closed = compute(1000.0, 600.0, 260.0, 0.0, 0, 0, 40.0, STATUS_HEIGHT);
+    let open = compute(
+        1000.0,
+        600.0,
+        260.0,
+        1.0,
+        (0.0, 0.0),
+        0,
+        40.0,
+        STATUS_HEIGHT,
+    );
+    let half = compute(
+        1000.0,
+        600.0,
+        260.0,
+        0.5,
+        (0.0, 0.0),
+        0,
+        40.0,
+        STATUS_HEIGHT,
+    );
+    let tiny = compute(
+        1000.0,
+        600.0,
+        260.0,
+        0.1,
+        (0.0, 0.0),
+        0,
+        40.0,
+        STATUS_HEIGHT,
+    );
+    let closed = compute(
+        1000.0,
+        600.0,
+        260.0,
+        0.0,
+        (0.0, 0.0),
+        0,
+        40.0,
+        STATUS_HEIGHT,
+    );
 
     // 侧栏卡片保持原宽滑出，与编辑区卡片之间始终隔 `ISLAND_GAP`。
     let card_w = 260.0 - ISLAND_MARGIN - ISLAND_GAP / 2.0;
@@ -336,7 +417,16 @@ fn dragging_the_splitter_keeps_the_sidebar_in_place() {
     let mut last = 0.0;
     for i in 0..=40 {
         let width = 260.0 + i as f32 * 0.125;
-        let l = compute(1000.0, 600.0, width, 1.0, 0, 0, 40.0, STATUS_HEIGHT);
+        let l = compute(
+            1000.0,
+            600.0,
+            width,
+            1.0,
+            (0.0, 0.0),
+            0,
+            40.0,
+            STATUS_HEIGHT,
+        );
         for rect in [l.sidebar, l.sidebar_header, l.tree] {
             assert_eq!(rect.x, ISLAND_MARGIN, "{width}");
         }
@@ -374,14 +464,23 @@ fn tree_rows_during_folder_animation() {
 
 #[test]
 fn search_floats_inside_editor() {
-    let layout = compute(1000.0, 600.0, 260.0, 1.0, 1, 0, 40.0, STATUS_HEIGHT);
+    let layout = compute(
+        1000.0,
+        600.0,
+        260.0,
+        1.0,
+        (BAR_HEIGHT, 0.0),
+        0,
+        40.0,
+        STATUS_HEIGHT,
+    );
     assert!(layout.search.x > layout.editor.x && layout.search.right() < layout.editor.right());
     assert_eq!(layout.text.y, layout.editor.y);
     assert!(layout.sidebar_button.right() <= layout.sidebar.right());
 
     // 部件从左到右排开，互不重叠，都在查找条里。
     let bar = layout.search;
-    let parts = SearchParts::new(bar);
+    let parts = SearchParts::new(bar, BAR_HEIGHT);
     let row = [
         parts.expand,
         parts.field,
@@ -403,8 +502,17 @@ fn search_floats_inside_editor() {
     assert_eq!(parts.button_at(parts.field.x + 20.0, cy), None);
 
     // 展开替换后第二行在第一行下面，按钮和第一行右端对齐。
-    let layout = compute(1000.0, 600.0, 260.0, 1.0, 2, 0, 40.0, STATUS_HEIGHT);
-    let parts = SearchParts::new(layout.search);
+    let layout = compute(
+        1000.0,
+        600.0,
+        260.0,
+        1.0,
+        (BAR_HEIGHT, BAR_HEIGHT),
+        0,
+        40.0,
+        STATUS_HEIGHT,
+    );
+    let parts = SearchParts::new(layout.search, BAR_HEIGHT);
     assert_eq!(layout.search.h, 2.0 * BAR_HEIGHT);
     assert_eq!(parts.replace_field.y, layout.search.y + BAR_HEIGHT);
     assert!(parts.replace_field.right() <= parts.replace_one.x);
@@ -491,11 +599,12 @@ fn the_columns_have_the_same_gap_on_both_sides() {
         1.0,
         &[Panel::Files],
         &[Panel::Commit],
-        0,
+        (0.0, 0.0),
         0,
         0.0,
         60.0,
         STATUS_HEIGHT,
+        0.0,
     );
     let left_gap = layout.editor.x - layout.sidebar.right();
     let right_gap = layout.right.x - layout.editor.right();
@@ -515,11 +624,12 @@ fn the_middle_card_keeps_a_margin_when_both_columns_hide() {
         0.0,
         &[Panel::Files],
         &[Panel::Commit],
-        0,
+        (0.0, 0.0),
         0,
         0.0,
         60.0,
         STATUS_HEIGHT,
+        0.0,
     );
     assert_eq!(layout.editor.x, ISLAND_MARGIN);
     assert_eq!(layout.window.right() - layout.editor.right(), ISLAND_MARGIN);

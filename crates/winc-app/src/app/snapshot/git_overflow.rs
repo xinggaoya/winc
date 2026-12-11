@@ -60,8 +60,11 @@ fn pixels_beside_row(app: &App, row: Rect) -> Vec<u32> {
         .collect()
 }
 
-/// 写全名的改动行画在分隔条上：在这一行的高度内按下选中这一行，不拖动分隔条；从编辑区一侧
-/// 移来时这一行没有展开，分隔条可以拖动。
+/// 写全名的改动行画在分隔条上：在这一行的高度内按下不拖动分隔条；从编辑区一侧移来时这一行
+/// 没有展开，分隔条可以拖动。
+///
+/// 行尾的按钮（打开文件）在写全名时移到全名之后，原位仍可点：分隔条上按下是打开文件，不是
+/// 选中这一行。
 #[test]
 fn git_overflow_row_covers_the_splitter_on_a_hovered_file_row() {
     for flat in [false, true] {
@@ -81,12 +84,18 @@ fn git_overflow_row_covers_the_splitter_on_a_hovered_file_row() {
         app.on_mouse_move(spill.x + 40.0, y);
         paint(&mut app);
         assert!(matches!(app.pointer.hover, Hover::Commit(_)));
+        // 点在写全名的名字上：选中这一行，不拖动分隔条。
+        app.on_mouse_down(MouseButton::Left);
+        app.on_mouse_up(MouseButton::Left);
+        assert!(!matches!(app.pointer.drag, Drag::Splitter { .. }));
+        assert!(app.git.commit.selected.is_some());
+
+        // 分隔条上按下：行尾的按钮在那里，不拖动分隔条。
         app.on_mouse_move(x, y);
         paint(&mut app);
         app.on_mouse_down(MouseButton::Left);
         app.on_mouse_up(MouseButton::Left);
         assert!(!matches!(app.pointer.drag, Drag::Splitter { .. }));
-        assert!(app.git.commit.selected.is_some());
 
         // 从编辑区一侧移来：分隔条可以拖动。
         app.on_mouse_move(spill.right() + 40.0, y);

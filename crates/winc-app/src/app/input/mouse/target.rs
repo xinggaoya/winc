@@ -108,9 +108,9 @@ impl App {
             self.hits.project,
             self.outline_divider(),
         ];
-        // 不由应用绘制标题栏时没有窗口按钮，`window_control_rects` 返回的矩形不对应任何控件。
+        // 不由应用绘制标题栏时没有窗口按钮，`window_control_areas` 返回的矩形不对应任何控件。
         if self.window.controls {
-            client.extend(self.window_control_rects().map(|(r, _)| r));
+            client.extend(self.window_control_areas().map(|(r, _)| r));
         }
         // 标签栏中的控件、后台窗格的标签栏、窗格分隔条的把手都按客户区处理。
         // 上游的侧栏视图切换（文件/搜索/提交）本仓库没有：面板的种类与排布由配置决定，
@@ -241,6 +241,7 @@ impl App {
                 | Target::PaneDivider(_)
                 | Target::TerminalSplit(_)
                 | Target::TerminalGroupSplit(_)
+                | Target::TerminalListEdge(_)
                 | Target::Log(crate::app::git::log::LogTarget::Divider)
                 | Target::Log(crate::app::git::log::LogTarget::BranchesEdge)
                 | Target::Log(crate::app::git::log::LogTarget::AuthorEdge)
@@ -299,7 +300,8 @@ impl App {
             Target::Scrollbar(bar, _) => Hover::Scrollbar(bar),
             Target::Minimap => Hover::Minimap,
             Target::Panel(hover) => hover,
-            Target::Search => SearchParts::new(l.search)
+            Target::Search => l
+                .search_parts()
                 .button_at(x, y)
                 .map_or(Hover::None, Hover::Search),
             Target::Splitter => Hover::Splitter,
@@ -336,7 +338,7 @@ impl App {
             Target::Tab(index, on_close) => Hover::Tab(index, on_close),
             Target::RulerChange(hunk) => Hover::RulerChange(hunk),
             // 指针从诊断移到诊断卡片上时仍指着该诊断，卡片保持显示。
-            Target::LspFix | Target::LspTip(_) => match self.pointer.hover {
+            Target::LspCopy | Target::LspFix | Target::LspTip(_) => match self.pointer.hover {
                 hover @ Hover::LspDiagnostic(_) if self.lsp_tip_holds(TipCard::Diagnostic) => hover,
                 _ => Hover::None,
             },
@@ -356,6 +358,11 @@ impl App {
             Target::LongLine(line) => Hover::LongLine(line),
             Target::Blame(line) => Hover::Blame(line),
             Target::InlineBlame(line) => Hover::InlineBlame(line),
+            // 指针从标注移到追溯卡片上时仍指着该标注，卡片保持显示。
+            Target::BlameCard | Target::BlameOpen(_) => match self.pointer.hover {
+                hover @ Hover::InlineBlame(_) => hover,
+                _ => Hover::None,
+            },
             Target::ChangeMark(hunk) => Hover::ChangeMark(hunk),
             Target::Editor if let Some(hit) = self.inlay_hit(x, y) => Hover::Inlay(hit.spot),
             Target::Editor | Target::Gutter
@@ -375,15 +382,18 @@ impl App {
             Target::PaneDivider(index) => Hover::PaneDivider(index),
             Target::TerminalSplit(index) => Hover::TerminalSplit(index),
             Target::TerminalGroupSplit(index) => Hover::TerminalGroupSplit(index),
+            Target::TerminalListEdge(group) => Hover::TerminalListEdge(group),
             Target::TerminalHeader(hit) => Hover::TerminalHeader(hit),
             Target::TerminalBlock(hit) => Hover::TerminalBlock(hit),
+            Target::Terminal => (self.terminal.pointed.as_ref()).map_or(Hover::None, |link| {
+                Hover::TerminalLink(link.line, link.start)
+            }),
             // 遮挡下方但没有按钮的区域，以及没有悬停效果的部件：输入条、顶栏空白、编辑区文字。
             Target::Blocked
             | Target::Prompt
             | Target::TitleBar
             | Target::LogText
             | Target::Editor
-            | Target::Terminal
             | Target::None => Hover::None,
         }
     }
@@ -427,7 +437,7 @@ impl App {
         if self.modal_open() {
             return Target::Blocked;
         }
-        // 窗口最外圈的细边用于改变窗口大小，位于所有部件之上；窗口按钮位于顶栏右端。
+        // 窗口最外圈的细边用于改变窗口大小，位于所有部件之上；窗口按钮位于顶栏两端。
         if let Some(direction) = self.resize_edge_at(x, y) {
             return Target::ResizeEdge(direction);
         }
@@ -479,12 +489,29 @@ impl App {
             }
             return Target::Notice(hit.id);
         }
+        // 诊断卡片右上角的复制按钮。
+        if let Some(copy) = self.hits.lsp_diagnostic_card.and_then(|card| card.copy)
+            && copy.contains(x, y)
+            && !under_panel
+        {
+            return Target::LspCopy;
+        }
         // 诊断卡片中的「快速修复」打开代码操作菜单。
         if let Some(fix) = self.hits.lsp_diagnostic_card.and_then(|card| card.fix)
             && fix.contains(x, y)
             && !under_panel
         {
             return Target::LspFix;
+        }
+        // 行尾追溯卡片：「查看提交」可点，其余部分遮挡下方的文字。
+        if let Some(card) = self.hits.blame_card
+            && card.holds(x, y)
+            && !under_panel
+        {
+            return match card.open.contains(x, y) {
+                true => Target::BlameOpen(card.line),
+                false => Target::BlameCard,
+            };
         }
         // 语言提示卡片：滚动、选择其中的文字和点击链接，遮挡下方的文字。
         if let Some(index) = self.lsp_tip_at(x, y)
@@ -714,6 +741,9 @@ impl App {
         }
         if let Some(hit) = hit(self.terminal_hits_at(x, y), x, y) {
             return Target::TerminalHeader(hit);
+        }
+        if let Some(group) = self.terminal_list_edge_at(x, y) {
+            return Target::TerminalListEdge(group);
         }
         if y < TOP_BAR_END {
             // 前台以外窗格的标签栏控件：按下时先切换到该窗格（见 `on_mouse_down`）。
@@ -1128,6 +1158,9 @@ impl App {
             self.set_hover(hover);
             self.update_cursor_icon();
         }
+        if self.link_modifier() {
+            self.update_text_link();
+        }
         self.track_tree_segment();
     }
 
@@ -1249,6 +1282,8 @@ pub(super) enum Target {
     RulerChange(usize),
     /// 诊断卡片中的「快速修复」。
     LspFix,
+    /// 诊断卡片中的复制按钮。
+    LspCopy,
     /// 语言提示卡片及其与所附一行之间的空隙，参数为卡片在本帧命中范围中的序号。
     LspTip(usize),
     /// 状态栏路径中的一段，参数为段号（从 0 起）。
@@ -1278,6 +1313,10 @@ pub(super) enum Target {
     Blame(usize),
     /// 行尾当前行追溯的标注，参数为行号（从 0 起）。
     InlineBlame(usize),
+    /// 行尾追溯卡片上按钮以外的部分。
+    BlameCard,
+    /// 行尾追溯卡片中的「查看提交」，参数为行号。
+    BlameOpen(usize),
     /// 行号栏上标出的改动，参数为改动块的序号。
     ChangeMark(usize),
     /// `.http` 文件行号栏中发送请求的按钮，参数为请求行的行号（从 0 起）。
@@ -1307,6 +1346,8 @@ pub(super) enum Target {
     TerminalSplit(usize),
     /// 终端分栏之间的第几条分隔线。
     TerminalGroupSplit(usize),
+    /// 第几栏竖向终端列表的左边缘。
+    TerminalListEdge(usize),
     /// 编辑区右侧的缩略图。
     Minimap,
     /// 终端面板标签栏上的按钮。

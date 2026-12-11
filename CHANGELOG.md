@@ -38,6 +38,9 @@ notes live in [upstream Releases](https://github.com/DEEIX-AI/Winc/releases) and
 - 侧栏的视图切换控件（文件、搜索、提交三个分段）换成左右两栏里的面板：每一栏里放哪些面板、各自的
   顺序由配置决定，中间一栏不参与配置。
 - 打开另一个目录不再关闭当前目录，而是把它留成另一个工作区；关掉最后一个工作区时行为与原来一致。
+- 同步上游 `5fac00ca` → `3ac8f9c7`（411 个提交）：本仓库的多工作区模式与三栏布局照旧保留，侧栏的
+  视图切换控件仍由左右两栏里的面板取代（见 `UPSTREAM.md` 的取舍原则）。
+- 改动列表里写全名时，行尾的按钮（打开文件、回滚）移到全名之后，不再压在分隔条上。
 - 工作区切换从顶栏搬到左栏顶部：中间栏的顶栏只留文件标签，不再为工作区让位；切换器只留一处。
 - 工作区标签上只写项目名：WSL 发行版、远端主机另用小号淡色文字标在名字后面（原先是
   `项目名 [WSL: 发行版]` 一整串，名字放不下时会被从中间截断）；名字放不下时按开头截断，位置
@@ -112,7 +115,7 @@ notes live in [upstream Releases](https://github.com/DEEIX-AI/Winc/releases) and
 | --- | --- |
 | 上游 | <https://github.com/DEEIX-AI/Winc>（分支 `dev`） |
 | 本仓库 | <https://github.com/xinggaoya/winc>（分支 `main`） |
-| 本次改动所基于的上游提交 | `df6455ec`（`ci: use a classic token to change draft state`） |
+| 本次改动所基于的上游提交 | `3ac8f9c7`（`Merge pull request #1527 from Niox1337/fix/1455-window-and-editor-bugs`） |
 
 本仓库保留了上游的完整历史，同步方式与冲突处理见 [UPSTREAM.md](./UPSTREAM.md)。
 
@@ -174,3 +177,21 @@ notes live in [upstream Releases](https://github.com/DEEIX-AI/Winc/releases) and
 - `8e68c6e1` 编辑器区域里也能放终端标签；`6fd6ac08` 标签栏的加号可以新建终端。
 - `05f4fad2` `f5a60dfd` CSV、TSV 按原样显示并限制对齐后的列宽。
 - `b13a3284` 编辑器里绘制字体连字；`7cab8650` 编辑器字重可以与界面分开设置。
+
+本轮同步（`5fac00ca` → `3ac8f9c7`）另带进以下上游改动：
+
+- `dcf4450a` Git 日志里按 Ctrl 或 ⌘ 可以选中多个提交。
+- `6c268bb4` 把剪贴板里的文件与图片粘贴成路径，所有系统上都能用。
+- `257600ce` 查找与替换的输入框可以换行。
+- `e94adf97` `62072ce8` 端口转发：命令里转发一个端口，远端菜单里能列出并逐个停掉。
+- `2aa4a6a6` 远端主机各有各的设置：环境变量、shell、服务器目录与 Git 身份。
+- `c13fd4d3` 新增 TypeScript 7 语言服务器预设。
+- `95ddc84b` 通过语言服务器跳到实现处。
+- `ca9100c8` 段落级的移动与选择命令。
+- `72de9e3d` 多行查询逐行匹配。
+- `60d984ee` Linux 上用 poppler-utils 预览 PDF。
+- `d92ad02c` 窗口按钮按桌面的习惯摆放。
+- `bd599ae3` 颜色值前显示色块。
+- `06b13e34` 提交信息可以由 `commit.template` 预先填好。
+- `a04d8fef` 在差异里查找，不用打开那个文件。
+- `213fc3e8` 悬停卡片与问题卡片可以放在行的上方。

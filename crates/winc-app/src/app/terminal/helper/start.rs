@@ -1,5 +1,6 @@
 //! 辅助进程的路径、环境变量与启动参数。
 
+use super::host_env;
 use super::*;
 use crate::app::terminal::python::TermPython;
 
@@ -32,7 +33,7 @@ pub(in crate::app) fn default_shell_applies(dir: &[u8], windows: bool) -> bool {
 /// `None`。重启标签和恢复现场都使用该目录。
 pub(super) fn local_cwd(root: Option<&std::path::Path>, path: Vec<u8>) -> Option<Vec<u8>> {
     let reported = bytes_path(&path);
-    if winc_backend::is_remote(&reported) {
+    if winc_backend::is_remote(&reported) || on_another_host(root, &reported) {
         return None;
     }
     Some(match root {
@@ -50,13 +51,23 @@ pub(in crate::app) fn reported_path(
     root: Option<&std::path::Path>,
     path: PathBuf,
 ) -> Option<PathBuf> {
-    if winc_backend::is_remote(&path) {
+    if winc_backend::is_remote(&path) || on_another_host(root, &path) {
         return None;
     }
     Some(match root {
         Some(root) => terminal_path(root, path),
         None => path,
     })
+}
+
+/// 终端输出的 `path` 是否为打开的目录 `root` 之外的网络路径或设备路径。
+///
+/// 这样的路径不访问：主机不可达时查看它是否存在会让界面长时间无响应。打开的目录本身在网络
+/// 共享上时，其中的路径照常使用。须在 [`terminal_path`] 换算之前判断，换算出的发行版路径同样
+/// 以两个分隔符开头。
+fn on_another_host(root: Option<&std::path::Path>, path: &std::path::Path) -> bool {
+    path.to_str().is_some_and(winc_backend::names_host)
+        && !root.is_some_and(|root| path.starts_with(root))
 }
 
 /// 把终端中的路径 `path` 转换为编辑器使用的路径：打开的目录 `root` 在远端主机上时，`/` 开头的
@@ -200,13 +211,8 @@ pub(in crate::app) fn remote_launch(
         (_, Some(shell)) => format!("exec {} -l", winc_pty::scripts::single_quoted(shell)),
         (_, None) => "exec $SHELL -l".to_owned(),
     };
-    // Windows 主机上用 Git Bash 等登录时，目录写成 `C:/…`：那里的 `cd` 接受这种写法。
-    let dir = host
-        .is_some_and(Host::is_windows)
-        .then(|| winc_backend::host_path::windows_text(&at.path))
-        .flatten()
-        .unwrap_or_else(|| String::from_utf8_lossy(&at.path).into_owned());
-    let dir = dir.replace('\'', r"'\''");
+    let start = host_env::with_posix_env(start, &at.target);
+    let dir = winc_pty::scripts::single_quoted(&posix_dir(at, host));
     let mut args = terminal_ssh_args(at);
     args.push(format!("cd '{dir}' && {start}"));
     Launch {
@@ -215,6 +221,18 @@ pub(in crate::app) fn remote_launch(
         login: false,
         cwd: Vec::new(),
     }
+}
+
+/// 返回远端主机 `host` 上的目录 `at` 在 POSIX 写法的 shell 中的写法。Windows 主机上用 Git Bash
+/// 等登录时写成 `C:/…`：那里的 `cd` 接受这种写法。
+pub(in crate::app) fn posix_dir(
+    at: &winc_backend::Location,
+    host: Option<winc_backend::remote::Host>,
+) -> String {
+    let windows = host.is_some_and(winc_backend::remote::Host::is_windows);
+    let dir = windows.then(|| winc_backend::host_path::windows_text(&at.path));
+    dir.flatten()
+        .unwrap_or_else(|| String::from_utf8_lossy(&at.path).into_owned())
 }
 
 /// 返回在登录 shell 为 `login` 的 Windows 主机上的目录 `at` 新建终端时的启动方式。
@@ -292,15 +310,37 @@ pub(in crate::app) fn terminal_ssh_args(at: &winc_backend::Location) -> Vec<Stri
     args
 }
 
+/// 内置终端中指明开出它的应用的变量：值是该应用监听的地址，带着它运行的 `winc --wait` 在该
+/// 应用里打开文件。
+pub(crate) const TERMINAL_ENV: &str = "WINC_TERMINAL";
+
 /// 返回给终端的环境变量；`prompt` 为假时加上 `WINC_PROMPT=0`，`python` 不加载环境时加上
 /// `WINC_PYTHON=0`，加载用户选择的环境时用 `WINC_PYTHON_ENV` 写明环境的目录；集成脚本据此决定
 /// 是否替换默认提示符、加载哪个 Python 环境。
-pub(in crate::app) fn environment(prompt: bool, python: &TermPython) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let ours = ["WINC_PROMPT", "WINC_PYTHON", "WINC_PYTHON_ENV"];
+pub(in crate::app) fn environment(
+    prompt: bool,
+    python: &TermPython,
+    git_editor: bool,
+) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let ours = [
+        "WINC_PROMPT",
+        "WINC_PYTHON",
+        "WINC_PYTHON_ENV",
+        TERMINAL_ENV,
+    ];
+    let editor = git_editor.then(editor_command).flatten();
     let mut env: Vec<_> = std::env::vars_os()
         .filter(|(k, _)| !ours.iter().any(|name| k == name))
+        .filter(|(k, _)| editor.is_none() || k != "GIT_EDITOR")
         .map(|(k, v)| (os_bytes(&k), os_bytes(&v)))
         .collect();
+    if let Some(address) = crate::instance::own_address() {
+        let address = os_bytes(address.as_os_str());
+        env.push((TERMINAL_ENV.as_bytes().to_vec(), address));
+    }
+    if let Some(editor) = editor {
+        env.push((b"GIT_EDITOR".to_vec(), editor.into_bytes()));
+    }
     if !prompt {
         env.push((b"WINC_PROMPT".to_vec(), b"0".to_vec()));
     }
@@ -325,6 +365,20 @@ pub(in crate::app) fn environment(prompt: bool, python: &TermPython) -> Vec<(Vec
         env.push((b"LANG".to_vec(), format!("{name}.UTF-8").into_bytes()));
     }
     env
+}
+
+/// 返回让 `git` 在本应用中编辑文件的命令；取不到本程序的路径时返回 `None`。
+fn editor_command() -> Option<String> {
+    let program = std::env::current_exe().ok()?;
+    // `git` 经 shell 运行编辑器：Windows 上改用正斜杠，再按 shell 的写法引用。
+    let program = match cfg!(windows) {
+        true => PathBuf::from(program.to_str()?.replace('\\', "/")),
+        false => program,
+    };
+    Some(format!(
+        "{} --wait",
+        super::super::editor::shell_quote(&program)
+    ))
 }
 
 /// 路径、环境变量按原样的字节传给辅助进程（它们不一定是 UTF-8）。

@@ -190,13 +190,11 @@ pub(super) const TOP_LEVEL: &[Field] = &[
     },
 ];
 
-mod editor;
-use editor::EDITOR;
-
 /// `ui` 一节。
 const UI: &[Field] = &[
     string_field!("font", ui_font),
     bool_field!("animations", ui_animations),
+    bool_field!("expandLongNames", ui_expand_long_names),
     Field {
         key: "size",
         read: |config, value, name, problems| {
@@ -273,6 +271,8 @@ const TREE: &[Field] = &[
     bool_field!("previewOnClick", preview_on_click),
     bool_field!("autoReveal", tree_auto_reveal),
     bool_field!("showDetails", tree_show_details),
+    bool_field!("stickyScroll", tree_sticky_scroll),
+    bool_field!("showIndentGuides", tree_show_indent_guides),
     Field {
         key: "sortOrder",
         read: |config, value, name, problems| {
@@ -348,7 +348,9 @@ const MARKDOWN: &[Field] = &[
         write: |config| config.markdown_size.map(number),
     },
     bool_field!("lineNumbers", markdown_line_numbers),
+    bool_field!("strictLineBreaks", markdown_strict_breaks),
     bool_field!("outline", markdown_outline),
+    bool_field!("numberHeadings", markdown_number_headings),
     bool_field!("drag", markdown_drag),
     bool_field!("shortcuts", markdown_shortcuts),
     bool_field!("focusMode", markdown_focus),
@@ -378,6 +380,7 @@ const MARKDOWN: &[Field] = &[
             Some(Json::String(value.into()))
         },
     },
+    bool_field!("fitTablesToTextWidth", markdown_fit_tables),
 ];
 
 /// `latex` 一节。
@@ -414,6 +417,7 @@ const VIM: &[Field] = &[
             Some(Json::String(value.to_owned()))
         },
     },
+    bool_field!("findBar", vim_find_bar),
     bool_field!("ignoreCase", vim_ignore_case),
     bool_field!("smartCase", vim_smart_case),
     Field {
@@ -607,10 +611,13 @@ const TERMINAL: &[Field] = &[
     cursor_style_field!(terminal_cursor_style),
     bool_field!("cursorBlinking", terminal_cursor_blinking),
     string_field!("shell", terminal_shell),
+    string_field!("startFolder", terminal_start_folder),
     bool_field!("shellIntegration", terminal_shell_integration),
+    bool_field!("markErrors", terminal_mark_errors),
     bool_field!("confirmClose", terminal_confirm_close),
     bool_field!("restoreOutput", terminal_restore_output),
     bool_field!("prompt", terminal_prompt),
+    bool_field!("gitEditor", terminal_git_editor),
     bool_field!("copyOnSelect", terminal_copy_on_select),
     Field {
         key: "rightClick",
@@ -699,7 +706,24 @@ const GIT: &[Field] = &[
     bool_field!("commitHistory", git_commit_history),
     bool_field!("lineCounts", git_line_counts),
     bool_field!("autoFetch", git_auto_fetch),
+    Field {
+        key: "forges",
+        read: |config, value, name, problems| {
+            read_forges(value, name, &mut config.git_forges, problems)
+        },
+        write: |config| {
+            let forges = &config.git_forges;
+            (!forges.is_empty()).then(|| {
+                Json::Object(
+                    (forges.iter())
+                        .map(|(host, forge)| (host.clone(), Json::String(forge.clone())))
+                        .collect(),
+                )
+            })
+        },
+    },
     bool_field!("stagingArea", git_staging_area),
+    bool_field!("confirmCommitAll", git_confirm_commit_all),
     bool_field!("combinedDiff", git_combined_diff),
     bool_field!("generateCommitMessage", git_generate_commit_message),
     Field {
@@ -817,14 +841,23 @@ const GIT: &[Field] = &[
 mod ai;
 use ai::AI;
 mod commands;
+mod editor;
 use commands::{commands_json, read_commands, read_server_commands, server_commands_json};
+use editor::EDITOR;
+mod hosts;
+use hosts::{hosts_json, read_hosts};
 mod network;
 use network::NETWORK;
 mod servers;
-use servers::{read_servers, servers_json};
+pub use servers::set_settings_sections;
+use servers::{read_servers, servers_json, string_map};
 
-/// 挪过位置的设置：（旧的节，旧的键，新的节，新的键）。旧的位置仍然读入，写回时只写新的位置。
-const MOVED: &[(&str, &str, &str, &str)] = &[("git", "systemProxy", "network", "systemProxy")];
+/// 挪过位置或改名的设置：（旧的节，旧的键，新的节，新的键）。旧的位置仍然读入，写回时只写新的
+/// 位置；同一节中的旧键须按字母顺序排在新键之前，两者都写了时以新键为准。
+const MOVED: &[(&str, &str, &str, &str)] = &[
+    ("editor", "newFileOnStartup", "editor", "startupView"),
+    ("git", "systemProxy", "network", "systemProxy"),
+];
 
 /// 节 `name` 中的 `key` 挪去的位置的那一项。
 fn moved_to(name: &str, key: &str) -> Option<&'static Field> {
@@ -864,7 +897,39 @@ const REMOTE: &[Field] = &[
             (!folders.is_empty()).then(|| Json::object(pairs))
         },
     },
+    bool_field!("gitIdentity", remote_git_identity),
+    Field {
+        key: "hosts",
+        read: |config, value, name, problems| {
+            read_hosts(value, name, &mut config.remote_hosts, problems)
+        },
+        write: |config| hosts_json(&config.remote_hosts),
+    },
 ];
+
+/// 把「域名 → 平台」的对象（`git.forges`）读入 `out`：域名转成小写，平台只能是 `github`、
+/// `gitlab`、`bitbucket`、`gitea` 或 `forgejo`，其余记入 `problems`。
+fn read_forges(
+    value: &Json,
+    name: &str,
+    out: &mut BTreeMap<String, String>,
+    problems: &mut Vec<String>,
+) {
+    let Some(pairs) = value.as_object() else {
+        problems.push(t!("config-not-object", name = name));
+        return;
+    };
+    for (host, forge) in pairs {
+        let entry = format!("{name}.{host}");
+        let forge = forge.as_str().map(str::to_ascii_lowercase);
+        match forge.as_deref() {
+            Some("github" | "gitlab" | "bitbucket" | "gitea" | "forgejo") => {
+                out.insert(host.trim().to_ascii_lowercase(), forge.unwrap_or_default());
+            }
+            _ => problems.push(t!("config-forge-invalid", name = entry)),
+        }
+    }
+}
 
 /// 把「远端目录 → 本机目录」的对象（`remote.localFolders`）读入 `out`，无法理解的地方记入
 /// `problems`，文案中用 `name` 指代这一项。
@@ -969,29 +1034,33 @@ const KEYBOARD: &[Field] = &[
 ];
 
 /// `files` 一节，用户配置和项目配置共用。
-pub(super) const FILES: &[Field] = &[Field {
-    key: "exclude",
-    read: |config, value, name, problems| {
-        let Some(items) = value.as_array() else {
-            problems.push(t!("config-not-array", name = name));
-            return;
-        };
-        let strings = items.iter().filter_map(|item| {
-            let text = item.as_str();
-            if text.is_none() {
-                problems.push(t!("config-item-not-string", name = name));
-            }
-            text.map(str::to_owned)
-        });
-        config.files_exclude = Some(strings.collect());
+pub(super) const FILES: &[Field] = &[
+    bool_field!("trimTrailingWhitespace", files_trim_trailing_whitespace),
+    bool_field!("insertFinalNewline", files_insert_final_newline),
+    Field {
+        key: "exclude",
+        read: |config, value, name, problems| {
+            let Some(items) = value.as_array() else {
+                problems.push(t!("config-not-array", name = name));
+                return;
+            };
+            let strings = items.iter().filter_map(|item| {
+                let text = item.as_str();
+                if text.is_none() {
+                    problems.push(t!("config-item-not-string", name = name));
+                }
+                text.map(str::to_owned)
+            });
+            config.files_exclude = Some(strings.collect());
+        },
+        write: |config| {
+            let patterns = config.files_exclude.as_ref()?;
+            Some(Json::Array(
+                patterns.iter().cloned().map(Json::String).collect(),
+            ))
+        },
     },
-    write: |config| {
-        let patterns = config.files_exclude.as_ref()?;
-        Some(Json::Array(
-            patterns.iter().cloned().map(Json::String).collect(),
-        ))
-    },
-}];
+];
 
 /// `format` 一节，用户配置和项目配置共用。
 ///

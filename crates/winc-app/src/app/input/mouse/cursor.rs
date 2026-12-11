@@ -1,5 +1,6 @@
-//! 鼠标指针的样式：按鼠标位置与拖动状态决定指针长什么样。
+//! 鼠标指针的样式：按指针下的目标和进行中的拖动决定。
 
+use super::target::Target;
 use super::*;
 use crate::app::workspace::search_dialog::DialogPart;
 
@@ -124,7 +125,7 @@ impl App {
         let in_text = (self.active_shows_text() && self.layout.text.contains(x, y)
             || self.over_diff_text(x, y))
             && x < self.layout.editor.right() - SCROLLBAR_HIT
-            && matches!(target, Target::Editor);
+            && matches!(target, Target::Editor | Target::InlineBlame(_));
         // 日志详情中可选择的文字上（不含可点击的提交号和文件）显示文本光标。
         let in_field = self.field_at(x, y).is_some()
             || matches!(
@@ -170,6 +171,8 @@ impl App {
             } else {
                 CursorIcon::ColResize
             }
+        } else if self.active_terminal_list_edge().is_some() {
+            CursorIcon::ColResize
         } else if self.active_terminal_split().is_some() {
             if self.terminal_group_right() {
                 CursorIcon::RowResize
@@ -225,7 +228,9 @@ impl App {
                     crate::app::preview::markdown::TocTarget::Heading(_)
                         | crate::app::preview::markdown::TocTarget::Pin
                 )
-        ) || self.terminal.link.is_some()
+        ) || matches!(target, Target::BlameOpen(_))
+            || matches!(target, Target::InlineBlame(_)) && self.command_held()
+            || self.terminal.link.is_some()
             || self.pointer.link.is_some()
         {
             // 提交图中的线可点击（沿线跳转）；终端中命令块的色带和吸顶的命令行同样可点击。

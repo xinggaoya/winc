@@ -13,10 +13,9 @@ use winit::event::{MouseButton, MouseScrollDelta};
 
 use super::input::context_menu::MenuTarget;
 use super::*;
-use crate::app::StartAction;
 use crate::layout::{
-    PanelButton, PickerParts, RowAction, Scrollbar, Setting, SettingsPage, SettingsPart,
-    StepperParts, THEME_CHOICES, row_actions, scrollbar_thumb, theme_tile,
+    PanelButton, RowAction, Scrollbar, Setting, SettingsPage, SettingsPart, StepperParts,
+    THEME_CHOICES, row_actions, theme_tile,
 };
 
 mod editor;
@@ -24,21 +23,14 @@ mod editor;
 mod git;
 mod git_layout;
 mod git_overflow;
-mod git_repository_log;
 mod input;
 #[cfg(unix)]
 mod lsp;
-#[cfg(target_os = "macos")]
-mod memory;
-mod notices;
-mod pictures;
 mod preview;
 #[cfg(unix)]
 mod remote;
 mod selected;
 mod settings;
-mod shots;
-mod status;
 mod table;
 #[cfg(unix)]
 mod terminal;
@@ -374,14 +366,6 @@ fn draw(app: &mut App) {
     app.frame.renderer = Some(renderer);
 }
 
-/// 返回画面上逻辑坐标 `(x, y)` 处的像素。
-#[cfg(unix)]
-fn pixel(app: &App, (x, y): (f32, f32)) -> u32 {
-    let image = app.frame.renderer.as_ref().unwrap().snapshot().unwrap();
-    let (x, y) = ((x * SCALE) as usize, (y * SCALE) as usize);
-    image.pixels[y * image.width as usize + x]
-}
-
 /// 像素是否接近颜色 `c`（每个通道相差不超过 2，容许舍入）。
 fn near(px: u32, c: Color) -> bool {
     let ch = |shift: u32, v: f32| ((px >> shift) & 0xff).abs_diff((v * 255.0).round() as u32);
@@ -425,6 +409,9 @@ fn menu_commands(app: &App) -> Vec<(MenuCommand, bool)> {
                 }
                 crate::app::input::context_menu::MenuEntry::Submenu(_, items) => {
                     flatten(items, out)
+                }
+                crate::app::input::context_menu::MenuEntry::Grid(commands) => {
+                    out.extend(commands.iter().map(|c| (*c, true)));
                 }
                 crate::app::input::context_menu::MenuEntry::Separator => {}
             }
@@ -667,6 +654,7 @@ fn trash_name() -> &'static str {
 ///
 /// 第一次单击可能在当前线程上运行 `git` 等外部程序（测试中后台任务就地执行），负载高时耗时
 /// 超过连击的间隔，第二次按下会被当作单击。
+#[cfg(unix)]
 pub(super) fn double_click(app: &mut App, at: (f32, f32)) {
     click(app, at);
     if let Some(last) = &mut app.pointer.last_click {
