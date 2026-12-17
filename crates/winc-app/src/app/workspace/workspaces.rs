@@ -13,16 +13,13 @@ use std::collections::HashSet;
 
 use winc_editor::{DocumentId, Editor};
 
-/// 一个工作区的现场。
-pub(crate) struct WorkspaceSlot {
-    /// 打开的目录。
-    pub folder: PathBuf,
-    /// 目录的显示名。
-    pub name: String,
-    /// 标签上用的名字：目录名（不含位置标记），用户起名时是起过的名字。
-    pub label: String,
-    /// 目录所在的主机；本机上的目录没有。
-    pub host: Option<winc_editor::host::Host>,
+/// 一个工作区自己的运行时现场。
+///
+/// 窗口里正在用的那份放在 `App` 的对应字段上（上游代码始终按 `self.editor`、`self.git` 等
+/// 访问）；其余工作区的现场收在各自的 [`WorkspaceSlot`] 里。两边的字段在这里集中列出、
+/// 集中对调，不再在各处手写字段清单。
+#[derive(Default)]
+pub(crate) struct WorkspaceScene {
     /// 编辑器状态：打开的文档、标签、窗格、书签和折叠的块。
     pub editor: Editor,
     /// Git 模块的状态。
@@ -41,25 +38,49 @@ pub(crate) struct WorkspaceSlot {
     pub search_dialog: workspace::search_dialog::SearchDialog,
 }
 
+impl WorkspaceScene {
+    /// 把这份现场与窗口里正在用的现场对调。
+    #[allow(clippy::too_many_arguments)]
+    fn swap_with(
+        &mut self,
+        editor: &mut Editor,
+        git: &mut git::GitState,
+        terminal: &mut terminal::TerminalPanel,
+        run: &mut terminal::run::RunConfigs,
+        tree: &mut workspace::tree::TreeState,
+        global: &mut GlobalSearch,
+        outline: &mut OutlineState,
+        search_dialog: &mut workspace::search_dialog::SearchDialog,
+    ) {
+        std::mem::swap(&mut self.editor, editor);
+        std::mem::swap(&mut self.git, git);
+        std::mem::swap(&mut self.terminal, terminal);
+        std::mem::swap(&mut self.run, run);
+        std::mem::swap(&mut self.tree, tree);
+        std::mem::swap(&mut self.global, global);
+        std::mem::swap(&mut self.outline, outline);
+        std::mem::swap(&mut self.search_dialog, search_dialog);
+    }
+}
+
+/// 一个工作区的槽位：打开的项目与它自己的现场。
+pub(crate) struct WorkspaceSlot {
+    /// 打开的目录（或项目文件）。
+    pub folder: PathBuf,
+    /// 目录所在的主机；本机上的目录没有。目录本身不变，位置也随目录固定。
+    pub host: Option<winc_editor::host::Host>,
+    /// 这个工作区的现场；当前工作区的现场在窗口里，格子里的这份是空的。
+    pub scene: WorkspaceScene,
+}
+
 impl WorkspaceSlot {
-    /// 打开目录 `folder` 的工作区：状态都是空的，标签由调用方恢复。
-    ///
-    /// `name` 是显示用的名字（带位置标记），`label` 是标签上用的名字（不含位置标记）。
-    pub(in crate::app) fn new(folder: PathBuf, name: String, label: String) -> Self {
+    /// 打开目录 `folder` 的工作区：状态都是空的，内容由调用方打开目录、恢复标签时填入。
+    pub(in crate::app) fn new(folder: PathBuf) -> Self {
         let host = winc_editor::host::host(&folder);
         Self {
             folder,
-            name,
-            label,
             host,
-            editor: Editor::default(),
-            git: git::GitState::default(),
-            terminal: terminal::TerminalPanel::default(),
-            run: terminal::run::RunConfigs::default(),
-            tree: workspace::tree::TreeState::default(),
-            global: GlobalSearch::default(),
-            outline: OutlineState::default(),
-            search_dialog: workspace::search_dialog::SearchDialog::default(),
+            scene: WorkspaceScene::default(),
         }
     }
 }
@@ -87,7 +108,7 @@ impl App {
     pub(in crate::app) fn live_documents(&self) -> HashSet<DocumentId> {
         let mut ids: HashSet<DocumentId> = self.editor.documents.iter().map(|d| d.id).collect();
         for slot in &self.workspaces.slots {
-            ids.extend(slot.editor.documents.iter().map(|d| d.id));
+            ids.extend(slot.scene.editor.documents.iter().map(|d| d.id));
         }
         ids
     }
@@ -104,7 +125,7 @@ impl App {
         let active = self.workspaces.active;
         let has = |index: usize| {
             let slot = &self.workspaces.slots[index];
-            slot.git.panel.doc(&slot.editor, id).is_some()
+            slot.scene.git.panel.doc(&slot.scene.editor, id).is_some()
         };
         (0..self.workspaces.slots.len())
             .filter(|&index| index != active)
@@ -144,63 +165,40 @@ impl App {
         if index == self.workspaces.active {
             return f(self);
         }
-        // 现场有八样，换的时候一样不能少（见 [`switch::swap_scene`]）。
-        let slot = &mut self.workspaces.slots[index];
-        let mut editor = std::mem::take(&mut slot.editor);
-        let mut git = std::mem::take(&mut slot.git);
-        let mut terminal = std::mem::take(&mut slot.terminal);
-        let mut run = std::mem::take(&mut slot.run);
-        let mut tree = std::mem::take(&mut slot.tree);
-        let mut global = std::mem::take(&mut slot.global);
-        let mut outline = std::mem::take(&mut slot.outline);
-        let mut search_dialog = std::mem::take(&mut slot.search_dialog);
-        super::switch::swap_scene(
-            &mut editor,
-            &mut self.editor,
-            &mut git,
-            &mut self.git,
-            &mut terminal,
-            &mut self.terminal,
-            &mut run,
-            &mut self.run,
-            &mut tree,
-            &mut self.panels.tree,
-            &mut global,
-            &mut self.panels.global,
-            &mut outline,
-            &mut self.panels.outline,
-            &mut search_dialog,
-            &mut self.search_dialog,
-        );
+        self.swap_workspace_scene(index);
         let result = f(self);
-        super::switch::swap_scene(
-            &mut editor,
-            &mut self.editor,
-            &mut git,
-            &mut self.git,
-            &mut terminal,
-            &mut self.terminal,
-            &mut run,
-            &mut self.run,
-            &mut tree,
-            &mut self.panels.tree,
-            &mut global,
-            &mut self.panels.global,
-            &mut outline,
-            &mut self.panels.outline,
-            &mut search_dialog,
-            &mut self.search_dialog,
-        );
-        let slot = &mut self.workspaces.slots[index];
-        slot.editor = editor;
-        slot.git = git;
-        slot.terminal = terminal;
-        slot.run = run;
-        slot.tree = tree;
-        slot.global = global;
-        slot.search_dialog = search_dialog;
-        slot.outline = outline;
+        self.swap_workspace_scene(index);
         result
+    }
+
+    /// 把第 `index` 号工作区的现场与窗口里正在用的现场对调。
+    ///
+    /// 当前工作区在窗口里（`self.editor`、`self.git` 等），其余工作区在各自格子里；切换工作区和
+    /// 临时借用后台工作区都只走这里。活动工作区的格子在现场换进来之后是空的，这是约定。
+    pub(in crate::app) fn swap_workspace_scene(&mut self, index: usize) {
+        let App {
+            editor,
+            git,
+            terminal,
+            run,
+            panels,
+            search_dialog,
+            workspaces,
+            ..
+        } = self;
+        let Some(slot) = workspaces.slots.get_mut(index) else {
+            return;
+        };
+        slot.scene.swap_with(
+            editor,
+            git,
+            terminal,
+            run,
+            &mut panels.tree,
+            &mut panels.global,
+            &mut panels.outline,
+            search_dialog,
+        );
     }
 
     /// 找出文档 `id` 并给出可变的引用：当前编辑器里没有时到各个工作区里找。
@@ -217,43 +215,25 @@ impl App {
             .workspaces
             .slots
             .iter_mut()
-            .find(|slot| slot.editor.document(id).is_some())?;
-        slot.editor.document_mut(id)
+            .find(|slot| slot.scene.editor.document(id).is_some())?;
+        slot.scene.editor.document_mut(id)
     }
 
     /// 工作区 `index` 的显示名：目录的名字，或用户给这一组起的名字。
     ///
-    /// 当前工作区用打开着的目录的名字（起了名时用起名的），其余用登记时记下的。
+    /// 名字始终取自工作区本身（活动工作区在窗口里，其余在工作区的格子里），不另存一份。
     pub(crate) fn workspace_name(&self, index: usize) -> String {
-        if index == self.workspaces.active
-            && let Some(workspace) = self.editor.workspace.as_ref()
-        {
-            return workspace.name.clone();
-        }
-        self.workspaces
-            .slots
-            .get(index)
-            .map_or_else(String::new, |slot| slot.name.clone())
+        self.workspace_workspace(index)
+            .map_or_else(String::new, |workspace| workspace.name.clone())
     }
 
     /// 工作区 `index` 在标签上要画的两段文字：项目名与所在的主机。
     ///
-    /// 标签上地方小：项目名单独占一行（末尾截断），位置另用小号淡色文字标出。
-    ///
-    /// 当前工作区的名字取活动编辑器里的那个：它可能刚被改过（改名、移除附加目录）。位置跟着
-    /// 目录走：格子里记着的那份就是它。
+    /// 项目名取自工作区本身，位置取自槽位里按目录记下的主机。
     pub(crate) fn workspace_label(&self, index: usize) -> WorkspaceLabel {
-        let name = if index == self.workspaces.active {
-            self.editor
-                .workspace
-                .as_ref()
-                .map_or_else(String::new, |workspace| workspace.label().to_owned())
-        } else {
-            self.workspaces
-                .slots
-                .get(index)
-                .map_or_else(String::new, |slot| slot.label.clone())
-        };
+        let name = self
+            .workspace_workspace(index)
+            .map_or_else(String::new, |workspace| workspace.label().to_owned());
         let host = self
             .workspaces
             .slots
@@ -262,17 +242,19 @@ impl App {
         WorkspaceLabel { name, host }
     }
 
-    /// 当前工作区的名字与位置记回它的格子：刚打开的工作区、用户起名后都要跟上。
-    pub(in crate::app) fn sync_active_slot(&mut self) {
-        let index = self.workspaces.active;
-        let Some(workspace) = self.editor.workspace.as_ref() else {
-            return;
-        };
-        let Some(slot) = self.workspaces.slots.get_mut(index) else {
-            return;
-        };
-        slot.name = workspace.name.clone();
-        slot.label = workspace.label().to_owned();
+    /// 工作区 `index` 对应的编辑器工作区；当前工作区在窗口里，其余在格子里。
+    fn workspace_workspace(&self, index: usize) -> Option<&winc_editor::Workspace> {
+        if index == self.workspaces.active {
+            self.editor.workspace.as_ref()
+        } else {
+            self.workspaces
+                .slots
+                .get(index)?
+                .scene
+                .editor
+                .workspace
+                .as_ref()
+        }
     }
 }
 

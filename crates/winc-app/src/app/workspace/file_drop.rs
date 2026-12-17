@@ -46,7 +46,8 @@ impl App {
         if let Some(group) = self.terminal_drop_group(x, y) {
             return DropZone::Terminal(group);
         }
-        let on_tree = self.panels.sidebar.view == Panel::Files && self.layout.sidebar.right() > 0.0;
+        let on_tree =
+            self.panels.layout.active == Panel::Files && self.layout.sidebar.right() > 0.0;
         match on_tree.then(|| self.tree_dir_at(x, y)).flatten() {
             Some(dir) => DropZone::Tree(dir),
             None => DropZone::Open((self.pane_drop_at((x, y))).map(|(pane, edge)| PaneDrop {

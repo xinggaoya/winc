@@ -275,10 +275,8 @@ impl App {
             self.update_state(move |state| state.rename_folder(&real, &root));
         }
         self.folder_opened();
-        let focus = match self.panels.sidebar.view {
+        let focus = match self.panels.layout.active {
             Panel::Files => Focus::Tree,
-            // 全局搜索改用弹窗，侧栏里没有搜索视图了。
-            Panel::Search => Focus::Editor,
             Panel::Commit => self.commit_view_focus(),
         };
         self.set_focus(focus);
@@ -621,9 +619,9 @@ impl App {
             }
             let solo = self.disk.solo;
             self.disk.solo = false;
-            super::switch::swap_slot(self, index);
+            self.swap_workspace_scene(index);
             self.remember_session();
-            super::switch::swap_slot(self, index);
+            self.swap_workspace_scene(index);
             self.disk.solo = solo;
         }
         self.remember_session();

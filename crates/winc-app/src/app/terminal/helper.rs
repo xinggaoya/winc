@@ -268,7 +268,7 @@ impl App {
         // 辅助进程是窗口共用的：各个工作区里的终端都跟着它一起没了，标出来让用户能重新开始。
         mark_helper_gone(&mut self.terminal);
         for slot in &mut self.workspaces.slots {
-            mark_helper_gone(&mut slot.terminal);
+            mark_helper_gone(&mut slot.scene.terminal);
         }
         if self.focus == Focus::TerminalFind {
             self.set_focus(Focus::Terminal);
@@ -417,7 +417,7 @@ impl App {
         // 各个工作区里的终端都跟着辅助进程一起没了：面板都收起来。
         reset_terminal_panel(&mut self.terminal);
         for slot in &mut self.workspaces.slots {
-            reset_terminal_panel(&mut slot.terminal);
+            reset_terminal_panel(&mut slot.scene.terminal);
         }
         self.clear_run_problems();
         // 终端里的文档拆出来：它们不再是终端的一部分，成为普通的标签。
@@ -856,7 +856,7 @@ impl App {
     /// （见 [`Self::terminal_message`]）。
     pub(in crate::app) fn terminal_tab_workspace(&self, id: u16) -> Option<usize> {
         (0..self.workspaces.slots.len())
-            .find(|&index| self.workspaces.slots[index].terminal.has_tab(id))
+            .find(|&index| self.workspaces.slots[index].scene.terminal.has_tab(id))
     }
 
     /// 把后台工作区 `index` 的终端面板临时换进窗口，处理完换回去。
@@ -864,14 +864,14 @@ impl App {
     /// 面板是各个工作区自己的，辅助进程却是窗口共用的：它的消息要按终端编号送到各个工作区去。
     /// 处理完把攒着的额度发出去：后台的屏幕不画出来，里面的程序还在跑，辅助进程要能继续发帧。
     fn with_workspace_terminal<T>(&mut self, index: usize, f: impl FnOnce(&mut App) -> T) -> T {
-        let mut panel = std::mem::take(&mut self.workspaces.slots[index].terminal);
+        let mut panel = std::mem::take(&mut self.workspaces.slots[index].scene.terminal);
         std::mem::swap(&mut panel, &mut self.terminal);
         let result = f(self);
         if let Some(client) = &self.terminal_client {
             self.terminal.send_credits(client);
         }
         std::mem::swap(&mut panel, &mut self.terminal);
-        self.workspaces.slots[index].terminal = panel;
+        self.workspaces.slots[index].scene.terminal = panel;
         result
     }
 

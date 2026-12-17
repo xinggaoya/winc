@@ -48,29 +48,7 @@ impl App {
         let metrics = crate::app::lifecycle::TextMetrics::of(&font_system, &fonts, 1.0);
         editor.set_advance(metrics.advance);
         let panel_visible = editor.workspace.is_some();
-        // 左右两栏里各有哪些面板：配置里没写时用默认的排法。配置里旧的 `"search"`
-        // 丢掉：全局搜索改用弹窗，不再占侧栏的位置。
-        let panel_layout = crate::app::workspace::PanelLayout {
-            left: crate::app::workspace::columns::without_search(
-                &config
-                    .panels_left
-                    .clone()
-                    .unwrap_or_else(|| winc_config::Panel::DEFAULT_LEFT.to_vec()),
-            ),
-            right: crate::app::workspace::columns::without_search(
-                &config
-                    .panels_right
-                    .clone()
-                    .unwrap_or_else(|| winc_config::Panel::DEFAULT_RIGHT.to_vec()),
-            ),
-            right_width: config
-                .panel_right_width
-                .unwrap_or(winc_config::Config::PANEL_RIGHT_WIDTH)
-                .clamp(
-                    *winc_config::Config::PANEL_WIDTH_RANGE.start(),
-                    *winc_config::Config::PANEL_WIDTH_RANGE.end(),
-                ),
-        };
+        let panel_layout = crate::app::workspace::PanelLayout::from_config(&config);
         // 主题以配置为准；配置中没有时参考环境变量 `WINC_THEME`（见 `forced_theme`）。
         let theme_choice = config.theme.unwrap_or(ThemeChoice::Auto);
         let dark = forced_theme(&theme_choice) != Some(Theme::Light);
@@ -189,8 +167,6 @@ impl App {
                     ..Default::default()
                 },
                 layout: panel_layout,
-                right_hidden: false,
-                right_motion: None,
                 file_hover: None,
                 dragged_in: None,
                 name_input: None,

@@ -507,17 +507,18 @@ impl App {
         )
     }
 
-    /// 把侧栏切换到视图 `view`（文件树或提交视图）。
+    /// 把当前有焦点的面板切到 `view`（文件树或提交视图）。
     ///
-    /// 全局搜索改用浮在编辑区上的弹窗，侧栏里没有搜索视图了。
-    pub(in crate::app) fn set_sidebar_view(&mut self, view: Panel) {
-        if self.panels.sidebar.view == view {
+    /// 面板被藏起来时先放回左栏；切到文件树时让当前文件在树中可见，切到提交视图时读取仓库
+    /// 状态。全局搜索改用浮在编辑区上的弹窗，不算面板。
+    pub(in crate::app) fn set_active_panel(&mut self, view: Panel) {
+        if self.panels.layout.active == view {
             return;
         }
 
         // 有焦点的面板一定显示着：藏起来的面板收不到焦点。
         self.show_panel(view);
-        self.panels.sidebar.view = view;
+        self.panels.layout.active = view;
         self.finish_name_input();
         self.relayout();
 

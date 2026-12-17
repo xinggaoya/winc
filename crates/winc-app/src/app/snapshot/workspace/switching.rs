@@ -48,6 +48,7 @@ fn shows(tab: &crate::app::terminal::TermTab) -> bool {
 /// 后台工作区 `index` 里的文档 `id`；不在那里时返回 `None`。
 fn doc_in(app: &App, index: usize, id: winc_editor::DocumentId) -> Option<String> {
     app.workspaces.slots[index]
+        .scene
         .editor
         .document(id)
         .and_then(|doc| doc.text().rope().map(|rope| rope.to_string()))
@@ -76,7 +77,7 @@ fn a_frame_reaches_the_terminal_of_a_background_workspace() {
     });
 
     // 那一帧送到了后台工作区的终端：屏幕上有内容了。
-    let background = &app.workspaces.slots[0].terminal.tabs[0];
+    let background = &app.workspaces.slots[0].scene.terminal.tabs[0];
     assert!(shows(background), "后台工作区的终端收到了这一帧");
     // 额度也发出去了：辅助进程才继续发下一帧，终端不会停在旧画面上。
     assert!(
@@ -210,7 +211,7 @@ fn a_global_search_result_reaches_the_workspace_that_started_it() {
     // 后台的结果送回：按发起搜索的工作区送到那里去，结果行随之重排。
     // 这里的 `poll` 是后台送来一批结果时走的路：结果合并了，版本号变了，结果行跟着重排。
     let mut rounds = 0;
-    while app.workspaces.slots[0].global.engine.is_running() && rounds < 100 {
+    while app.workspaces.slots[0].scene.global.engine.is_running() && rounds < 100 {
         app.poll_global(0);
         rounds += 1;
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -219,16 +220,16 @@ fn a_global_search_result_reaches_the_workspace_that_started_it() {
 
     // 第一个工作区里有了结果：结果行按结果重排了。
     assert!(
-        app.workspaces.slots[0].global.engine.total() > 0,
+        app.workspaces.slots[0].scene.global.engine.total() > 0,
         "后台的结果送到了发起搜索的工作区"
     );
     assert!(
-        !app.workspaces.slots[0].global.rows().is_empty(),
+        !app.workspaces.slots[0].scene.global.rows().is_empty(),
         "结果行在发起搜索的工作区里重排了"
     );
     // 第二个工作区里没有这个搜索的结果：它没有发起过搜索。
     assert_eq!(
-        app.workspaces.slots[1].global.engine.total(),
+        app.workspaces.slots[1].scene.global.engine.total(),
         0,
         "没有发起搜索的工作区里没有结果"
     );

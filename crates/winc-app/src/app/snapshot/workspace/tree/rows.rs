@@ -401,16 +401,16 @@ fn a_retracting_name_is_not_drawn_once_the_tree_is_hidden() {
     paint(&mut app);
     assert!(app.panels.tree.labels.moving());
 
-    // 切到搜索视图：编辑区上方恢复背景色，不留下收回中的名字。
-    app.set_sidebar_view(Panel::Search);
+    // 收起文件树面板：编辑区上方恢复背景色，不留下收回中的名字。
+    app.move_panel(Panel::Files, None, 0);
     paint(&mut app);
     let image = app.frame.renderer.as_ref().unwrap().snapshot().unwrap();
     let pixel = |x: f32, y: f32| {
         let (x, y) = ((x * SCALE) as usize, (y * SCALE) as usize);
         image.pixels[y * image.width as usize + x]
     };
-    let band = pixel(app.layout.tree.right() + 40.0, top + 4.0);
-    let below = pixel(app.layout.tree.right() + 40.0, top + 4.0 + TREE_ROW * 3.0);
+    let band = pixel(tree.right() + 40.0, top + 4.0);
+    let below = pixel(tree.right() + 40.0, top + 4.0 + TREE_ROW * 3.0);
     assert_eq!(band, below);
 }
 /// 符号链接的图标左下角有箭头角标，名称和行尾与普通文件相同。

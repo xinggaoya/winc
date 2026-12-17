@@ -256,7 +256,7 @@ fn global_search_finds_opens_and_replaces() {
 
     // 切回文件树，焦点在文件树。
     app.run_action(Action::ShowFiles);
-    assert_eq!(app.panels.sidebar.view, Panel::Files);
+    assert_eq!(app.panels.layout.active, Panel::Files);
     assert_eq!(app.focus, Focus::Tree);
     assert!(app.layout.tree.h > 0.0);
 
@@ -634,7 +634,7 @@ fn right_clicking_a_search_result_offers_its_menu() {
     let file = row_of(&app, ResultRow::File(0)).unwrap();
     click_row(&mut app, file);
     app.run_menu_command(RevealInTree);
-    assert_eq!(app.panels.sidebar.view, Panel::Files);
+    assert_eq!(app.panels.layout.active, Panel::Files);
     let ws = app.editor.workspace.as_ref().unwrap();
     assert_eq!(
         ws.selected_entry().map(|e| e.path.clone()),

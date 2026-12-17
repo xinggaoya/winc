@@ -768,11 +768,9 @@ impl App {
         t.active = 0;
         // 还有别的工作区开着终端（或还有等着建的标签）时，辅助进程留着（各个工作区的终端标签
         // 是分开的，都挂在它上面）。
-        let others = self
-            .workspaces
-            .slots
-            .iter()
-            .any(|slot| !slot.terminal.tabs.is_empty() || !slot.terminal.want.is_empty());
+        let others = self.workspaces.slots.iter().any(|slot| {
+            !slot.scene.terminal.tabs.is_empty() || !slot.scene.terminal.want.is_empty()
+        });
         if !others {
             self.terminal_client = None;
             self.helper_ready = false;
@@ -1098,11 +1096,9 @@ impl App {
         // 还会被当成辅助进程中止）。别的工作区还有终端时辅助进程留着：它们都挂在它上面。
         let last = t.tab_count() == 0 && t.want.is_empty() && t.run_queue.is_empty();
         if last {
-            let others = self
-                .workspaces
-                .slots
-                .iter()
-                .any(|slot| !slot.terminal.tabs.is_empty() || !slot.terminal.want.is_empty());
+            let others = self.workspaces.slots.iter().any(|slot| {
+                !slot.scene.terminal.tabs.is_empty() || !slot.scene.terminal.want.is_empty()
+            });
             if !others {
                 self.terminal_client = None;
                 self.helper_ready = false;

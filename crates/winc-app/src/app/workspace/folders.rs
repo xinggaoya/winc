@@ -136,8 +136,6 @@ impl App {
     pub(in crate::app) fn rename_group(&mut self, name: &str) {
         if let Some(workspace) = &mut self.editor.workspace {
             workspace.set_alias(Some(name));
-            // 标签上用的是起过的名字：记回格子。
-            self.sync_active_slot();
             self.folders_changed();
         }
     }
@@ -261,8 +259,6 @@ impl App {
             && !workspace.extra_folders().is_empty()
         {
             workspace.set_alias(session.name.as_deref());
-            // 恢复的名字要出现在标签上：记回格子。
-            self.sync_active_slot();
         }
     }
 

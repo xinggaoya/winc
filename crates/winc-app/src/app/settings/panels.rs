@@ -10,16 +10,7 @@ impl App {
     /// 配置里的面板排布变了：按新的配置摆好左右两栏，重新布局。
     pub(in crate::app) fn adopt_panels(&mut self) {
         let config = &self.config;
-        let layout = &mut self.panels.layout;
-        if let Some(left) = &config.panels_left {
-            layout.left = crate::app::workspace::columns::without_search(left);
-        }
-        if let Some(right) = &config.panels_right {
-            layout.right = crate::app::workspace::columns::without_search(right);
-        }
-        if let Some(width) = config.panel_right_width {
-            layout.right_width = width;
-        }
+        self.panels.layout.adopt_config(config);
         self.relayout();
         self.request_redraw();
     }
@@ -27,11 +18,7 @@ impl App {
     /// 左栏、右栏和隐藏的面板：按配置的顺序。
     pub(in crate::app) fn panel_groups(&self) -> (Vec<Panel>, Vec<Panel>, Vec<Panel>) {
         let layout = &self.panels.layout;
-        let hidden = Panel::ALL
-            .into_iter()
-            .filter(|panel| !layout.left.contains(panel) && !layout.right.contains(panel))
-            .collect();
-        (layout.left.clone(), layout.right.clone(), hidden)
+        (layout.left.clone(), layout.right.clone(), layout.hidden())
     }
 
     /// 「面板」页的几何。
@@ -61,71 +48,35 @@ impl App {
         column: Option<Column>,
         index: usize,
     ) {
-        let layout = &mut self.panels.layout;
-        layout.left.retain(|p| *p != panel);
-        layout.right.retain(|p| *p != panel);
-        if let Some(column) = column {
-            let list = match column {
-                Column::Left => &mut layout.left,
-                Column::Right => &mut layout.right,
-            };
-            let index = index.min(list.len());
-            list.insert(index, panel);
+        if self.panels.layout.move_panel(panel, column, index) {
+            self.panels_changed();
         }
-        self.panels_changed();
     }
 
     /// 把面板 `panel` 在当前栏里上移或下移一位。
     pub(in crate::app) fn shift_panel(&mut self, panel: Panel, up: bool) {
-        let layout = &mut self.panels.layout;
-        let mut swapped = false;
-        for list in [&mut layout.left, &mut layout.right] {
-            let Some(index) = list.iter().position(|p| *p == panel) else {
-                continue;
-            };
-            let target = if up {
-                index.checked_sub(1)
-            } else if index + 1 < list.len() {
-                Some(index + 1)
-            } else {
-                None
-            };
-            if let Some(target) = target {
-                list.swap(index, target);
-                swapped = true;
-            }
-            break;
-        }
-        if swapped {
+        if self.panels.layout.shift_panel(panel, up) {
             self.panels_changed();
         }
     }
 
     /// 隐藏面板 `panel`，或把隐藏的面板放回右栏末尾。
     pub(in crate::app) fn toggle_panel_hidden(&mut self, panel: Panel) {
-        let layout = &mut self.panels.layout;
-        let hidden = !layout.left.contains(&panel) && !layout.right.contains(&panel);
-        if hidden {
-            layout.right.push(panel);
-        } else {
-            layout.left.retain(|p| *p != panel);
-            layout.right.retain(|p| *p != panel);
+        if self.panels.layout.toggle_hidden(panel) {
+            self.panels_changed();
         }
-        self.panels_changed();
     }
 
     /// 右栏的宽度加或减一档。
     pub(in crate::app) fn step_right_width(&mut self, up: bool) {
-        let step = 20.0;
-        let range = winc_config::Config::PANEL_WIDTH_RANGE;
-        let width = self.panels.layout.right_width;
-        let width = if up { width + step } else { width - step };
-        self.panels.layout.right_width = width.clamp(*range.start(), *range.end());
-        self.panels_changed();
+        if self.panels.layout.step_right_width(up) {
+            self.panels_changed();
+        }
     }
 
     /// 面板的排布改了：写回配置，重新布局。
     pub(in crate::app) fn panels_changed(&mut self) {
+        self.panels.layout.ensure_active();
         let layout = &self.panels.layout;
         self.config.panels_left = Some(layout.left.clone());
         self.config.panels_right = Some(layout.right.clone());
@@ -175,10 +126,6 @@ pub(crate) fn drop_target(
 pub(crate) struct PanelDrag {
     /// 正在拖动的面板。
     pub panel: Panel,
-    /// 拖动开始时它在的栏。
-    pub from: Option<Column>,
-    /// 拖动开始时它在栏里的序号。
-    pub index: usize,
     /// 按下时鼠标相对行上沿的距离。
     pub grab: f32,
     /// 鼠标当前的位置。
@@ -205,10 +152,6 @@ impl App {
             // 落点不在任何地方：取消拖动，面板的位置不变。
             return;
         };
-        // 落在自己身上时不动。
-        if column == drag.from {
-            return;
-        }
         let index = if index == usize::MAX {
             match column {
                 Some(Column::Left) => self.panels.layout.left.len(),
@@ -366,15 +309,8 @@ impl App {
             .chain(&layout.hidden)
             .find(|row| row.panel == panel);
         let Some(row) = row else { return };
-        let index = layout
-            .left
-            .iter()
-            .position(|r| r.panel == panel)
-            .or_else(|| layout.right.iter().position(|r| r.panel == panel));
         self.settings.panel_drag = Some(PanelDrag {
             panel,
-            from: row.column,
-            index: index.unwrap_or(0),
             grab: y - row.row.y,
             at: self.pointer.mouse,
         });

@@ -95,7 +95,7 @@ fn a_refresh_during_a_fold_drops_the_outdated_rows() {
     for path in &extra {
         std::fs::write(path, "x\n").unwrap();
     }
-    app.set_sidebar_view(Panel::Commit);
+    app.set_active_panel(Panel::Commit);
     app.git_refresh();
     paint(&mut app);
     // 测试中没有窗口，动画的时钟直接构造。

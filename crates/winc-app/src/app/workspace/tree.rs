@@ -403,7 +403,7 @@ impl App {
         if self.focus.in_terminal() {
             return;
         }
-        let focus = match (self.panels.sidebar.visible, self.panels.sidebar.view) {
+        let focus = match (self.panels.sidebar.visible, self.panels.layout.active) {
             (true, Panel::Commit) => self.commit_view_focus(),
             // 全局搜索改用浮在编辑区上的弹窗，侧栏里没有搜索视图了。
             (true, _) => Focus::Tree,

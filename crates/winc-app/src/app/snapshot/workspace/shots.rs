@@ -42,9 +42,9 @@ fn shoot_the_three_columns() {
     paint(&mut app);
     shoot(&mut app, "shot-three-columns-hover");
 
-    // 提交视图挪到左栏，右栏里是文件树和搜索面板。
+    // 提交视图挪到左栏，右栏里是文件树，搜索弹窗浮在中间。
     app.config.panels_left = Some(vec![Panel::Commit]);
-    app.config.panels_right = Some(vec![Panel::Files, Panel::Search]);
+    app.config.panels_right = Some(vec![Panel::Files]);
     app.adopt_panels();
     app.run_action(crate::keymap::Action::FindInFiles);
     app.edit_field(|f| f.insert("config"));
@@ -94,9 +94,9 @@ fn shoot_the_workspace_bar_overflow() {
     app.open_path(&b);
     app.open_path(&c);
     // 标签上写的是格子里记下的项目名：设长一些，看标签条放不下时的样子。
-    app.workspaces.slots[0].label = "一个很长的项目名字-用来把标签条撑开".to_owned();
-    app.workspaces.slots[1].label = "另一个很长的项目名字-也放不下".to_owned();
-    app.workspaces.slots[2].label = "第三个也很长-标签条放不下".to_owned();
+    set_workspace_label(&mut app, 0, "一个很长的项目名字-用来把标签条撑开");
+    set_workspace_label(&mut app, 1, "另一个很长的项目名字-也放不下");
+    set_workspace_label(&mut app, 2, "第三个也很长-标签条放不下");
     paint(&mut app);
     shoot(&mut app, "shot-workspace-overflow");
     let _ = std::fs::remove_dir_all(&a);
@@ -153,7 +153,7 @@ fn shoot_the_right_column_closed() {
     shoot(&mut app, "shot-right-column-closed");
 
     // 收起途中：右栏只露出一部分，中间一栏也跟着变宽。
-    app.panels.right_motion = Some(crate::app::workspace::columns::RightMotion {
+    app.panels.layout.right_motion = Some(crate::app::workspace::columns::RightMotion {
         from: 1.0,
         clock: Clock::frozen(
             std::time::Duration::from_millis(100),

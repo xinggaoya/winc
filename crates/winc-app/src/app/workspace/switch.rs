@@ -6,80 +6,6 @@
 
 use super::*;
 
-/// 把第 `index` 号工作区的现场和窗口里的对调。
-pub(in crate::app) fn swap_slot(app: &mut App, index: usize) {
-    let App {
-        editor,
-        git,
-        terminal,
-        run,
-        panels,
-        search_dialog,
-        workspaces,
-        ..
-    } = app;
-    let Some(slot) = workspaces.slots.get_mut(index) else {
-        return;
-    };
-    swap_scene(
-        &mut slot.editor,
-        editor,
-        &mut slot.git,
-        git,
-        &mut slot.terminal,
-        terminal,
-        &mut slot.run,
-        run,
-        &mut slot.tree,
-        &mut panels.tree,
-        &mut slot.global,
-        &mut panels.global,
-        &mut slot.outline,
-        &mut panels.outline,
-        &mut slot.search_dialog,
-        search_dialog,
-    );
-    // 名字跟着现场一起收进格子：用户给这一组起了名字时，标签上显示的是新名字。
-    if let Some(workspace) = slot.editor.workspace.as_ref() {
-        slot.name = workspace.name.clone();
-        slot.label = workspace.label().to_owned();
-        slot.host = workspace.host().cloned();
-    }
-}
-
-/// 把工作区的一份现场与窗口里的对调。
-///
-/// 现场有八样：编辑器、Git、终端、运行配置、文件树、全局搜索、大纲和「在文件中查找的对话框」。
-/// 少了哪一样，它就不跟着工作区走了：切回那个工作区时它还是上一个工作区的样子。
-#[allow(clippy::too_many_arguments)]
-pub(in crate::app) fn swap_scene(
-    editor: &mut Editor,
-    other_editor: &mut Editor,
-    git: &mut git::GitState,
-    other_git: &mut git::GitState,
-    terminal: &mut terminal::TerminalPanel,
-    other_terminal: &mut terminal::TerminalPanel,
-    run: &mut terminal::run::RunConfigs,
-    other_run: &mut terminal::run::RunConfigs,
-    tree: &mut workspace::tree::TreeState,
-    other_tree: &mut workspace::tree::TreeState,
-    global: &mut GlobalSearch,
-    other_global: &mut GlobalSearch,
-    outline: &mut OutlineState,
-    other_outline: &mut OutlineState,
-    search_dialog: &mut workspace::search_dialog::SearchDialog,
-    other_search_dialog: &mut workspace::search_dialog::SearchDialog,
-) {
-    std::mem::swap(editor, other_editor);
-    std::mem::swap(git, other_git);
-    std::mem::swap(terminal, other_terminal);
-    std::mem::swap(run, other_run);
-    std::mem::swap(tree, other_tree);
-    std::mem::swap(global, other_global);
-    std::mem::swap(outline, other_outline);
-    std::mem::swap(search_dialog, other_search_dialog);
-}
-
 impl App {
     /// 多工作区模式是否开着：配置里没写时是开着的。
     pub(in crate::app) fn multi_workspace(&self) -> bool {
@@ -91,17 +17,8 @@ impl App {
         let Some(root) = self.editor.root().map(Path::to_path_buf) else {
             return self;
         };
-        let (name, label) = self
-            .editor
-            .workspace
-            .as_ref()
-            .map_or((String::new(), String::new()), |ws| {
-                (ws.name.clone(), ws.label().to_owned())
-            });
         // 格子是空的，窗口里的是现场：切过去时正好换上格子里的。
-        self.workspaces
-            .slots
-            .push(WorkspaceSlot::new(root, name, label));
+        self.workspaces.slots.push(WorkspaceSlot::new(root));
         self.workspaces.active = 0;
         self
     }
@@ -119,16 +36,7 @@ impl App {
         if self.workspaces.index_of(&root).is_some() {
             return;
         }
-        let (name, label) = self
-            .editor
-            .workspace
-            .as_ref()
-            .map_or((String::new(), String::new()), |ws| {
-                (ws.name.clone(), ws.label().to_owned())
-            });
-        self.workspaces
-            .slots
-            .push(WorkspaceSlot::new(root, name, label));
+        self.workspaces.slots.push(WorkspaceSlot::new(root));
         self.workspaces.active = self.workspaces.slots.len() - 1;
     }
 
@@ -192,9 +100,6 @@ impl App {
             self.switch_workspace(index);
             return;
         }
-        let name = winc_editor::display_name(&target).into_owned();
-        // 标签上用的名字：目录名，不含位置标记（位置单独记在格子里）。
-        let label = name.clone();
         // 新工作区沿用当前的查找内容：接着在新目录里找。搜索弹窗开着时也一并开着。
         let query = self.panels.global.query.text().to_owned();
         let searching = self.search_open();
@@ -207,7 +112,7 @@ impl App {
         // 新开一个工作区：格子是空的，把它放到窗口里，再在里面打开目录。
         self.workspaces
             .slots
-            .push(WorkspaceSlot::new(target.clone(), name, label));
+            .push(WorkspaceSlot::new(target.clone()));
         let index = self.workspaces.slots.len() - 1;
         self.take_workspace(index);
         self.workspaces.active = index;
@@ -220,8 +125,6 @@ impl App {
         // 按打开时的写法打开目录：经符号链接打开时，文件树记的是链接的写法，
         // 真实路径只用来认出「已经开着这个目录」。
         self.open_folder_now(path);
-        // 目录打开后才知道它的名字与位置：记回格子，标签上写的就是它。
-        self.sync_active_slot();
         if terminal_open {
             self.set_terminal_open(true);
             // 新工作区里没有终端：面板开着，里面空着不像话，开一个（辅助进程是共用的，
@@ -229,8 +132,8 @@ impl App {
             self.ensure_terminal_tab();
         }
         // 新工作区里没有提交面板时，焦点回到文件树：否则键入的文字会进入看不见的输入框。
-        if !self.panel_available(self.panels.sidebar.view) {
-            self.set_sidebar_view(winc_config::Panel::Files);
+        if !self.panel_available(self.panels.layout.active) {
+            self.set_active_panel(winc_config::Panel::Files);
         }
     }
 
@@ -243,7 +146,7 @@ impl App {
         // 收进格子之前把额度发出去：辅助进程发过一帧就等新的额度，额度留在格子里就没人发了，
         // 那个工作区的终端在后台停住。
         self.grant_terminal_credit();
-        swap_slot(self, active);
+        self.swap_workspace_scene(active);
     }
 
     /// 把第 `index` 号工作区的现场取出来放到窗口里。
@@ -251,7 +154,7 @@ impl App {
         if index >= self.workspaces.slots.len() {
             return;
         }
-        swap_slot(self, index);
+        self.swap_workspace_scene(index);
     }
 
     /// 把第 `from` 号工作区移到第 `to` 号的位置；`to` 是把它移除之后的下标。
@@ -335,7 +238,7 @@ impl App {
         }
         // 关掉后台工作区：它的终端标签也要结束，辅助进程里不留着它的 shell。
         let mut slot = self.workspaces.slots.remove(index);
-        self.close_slot_terminal(&mut slot.terminal);
+        self.close_slot_terminal(&mut slot.scene.terminal);
         if index < active {
             self.workspaces.active -= 1;
         }

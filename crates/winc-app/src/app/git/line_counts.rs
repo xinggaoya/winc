@@ -13,12 +13,12 @@ impl App {
 
     /// 在后台统计当前仓库状态中各文件的增删行数，完成后由 [`Self::git_take_line_counts`] 采用。
     ///
-    /// 提交视图不在侧栏中时不统计，切换到提交视图时再统计（见 [`App::set_sidebar_view`]）。
+    /// 提交视图不在侧栏中时不统计，切换到提交视图时再统计（见 [`App::set_active_panel`]）。
     pub(in crate::app) fn git_count_lines(&mut self) {
         if let Some(cancel) = self.git.line_counts_running.take() {
             cancel.cancel();
         }
-        let shown = self.panels.sidebar.view == winc_config::Panel::Commit;
+        let shown = self.panels.layout.active == winc_config::Panel::Commit;
         if !self.git_line_counts_shown() || !shown {
             return;
         }

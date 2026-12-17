@@ -420,8 +420,8 @@ fn dragging_a_workspace_tab_reorders_the_workspaces() {
     open_workspace(&mut app, &b);
     paint(&mut app);
 
-    let name_a = app.workspaces.slots[0].name.clone();
-    let name_b = app.workspaces.slots[1].name.clone();
+    let name_a = app.workspace_name(0);
+    let name_b = app.workspace_name(1);
     let chips = app.workspace_bar.chips.clone();
     assert!(chips[0].rect.x >= 0.0, "两个标签都要在可见范围内");
 
@@ -437,8 +437,8 @@ fn dragging_a_workspace_tab_reorders_the_workspaces() {
     paint(&mut app);
 
     // 顺序换过来，当前工作区跟着被拖的那个走。
-    assert_eq!(app.workspaces.slots[0].name, name_b);
-    assert_eq!(app.workspaces.slots[1].name, name_a);
+    assert_eq!(app.workspace_name(0), name_b);
+    assert_eq!(app.workspace_name(1), name_a);
     assert_eq!(app.workspaces.active, 1);
     assert_eq!(root(&app), winc_config::files::canonicalize(&a).unwrap());
 
@@ -476,9 +476,9 @@ fn dragging_a_workspace_tab_past_two_neighbours_moves_the_dragged_one() {
     paint(&mut app);
 
     // 被拖的工作区到了末尾，其余两个次序不变，当前工作区跟着它走。
-    assert_eq!(app.workspaces.slots[0].name, "kb");
-    assert_eq!(app.workspaces.slots[1].name, "kc");
-    assert_eq!(app.workspaces.slots[2].name, "ka");
+    assert_eq!(app.workspace_name(0), "kb");
+    assert_eq!(app.workspace_name(1), "kc");
+    assert_eq!(app.workspace_name(2), "ka");
     assert_eq!(app.workspaces.active, 2);
 
     let _ = std::fs::remove_dir_all(&a);
@@ -494,8 +494,8 @@ fn the_workspace_tabs_scroll_to_keep_the_current_one_visible() {
     let mut app = app_with(&a, false);
     open_workspace(&mut app, &b);
     // 名字长到标签条放不下。
-    app.workspaces.slots[0].name = "一个很长的项目名字-用来把标签条撑开".to_owned();
-    app.workspaces.slots[1].name = "另一个很长的项目名字-也放不下".to_owned();
+    set_workspace_label(&mut app, 0, "一个很长的项目名字-用来把标签条撑开");
+    set_workspace_label(&mut app, 1, "另一个很长的项目名字-也放不下");
     paint(&mut app);
 
     // 标签条滚动过，当前工作区的标签在可见范围内。
@@ -690,8 +690,8 @@ fn the_workspace_tabs_scroll_horizontally() {
     let mut app = app_with(&a, false);
     open_workspace(&mut app, &b);
     // 名字长到标签条放不下。
-    app.workspaces.slots[0].name = "一个很长的项目名字-用来把标签条撑开".to_owned();
-    app.workspaces.slots[1].name = "另一个很长的项目名字-也放不下".to_owned();
+    set_workspace_label(&mut app, 0, "一个很长的项目名字-用来把标签条撑开");
+    set_workspace_label(&mut app, 1, "另一个很长的项目名字-也放不下");
     paint(&mut app);
 
     let view = app.workspace_bar.view;
@@ -738,8 +738,8 @@ fn the_workspace_tabs_outside_the_view_are_not_clickable() {
     let b = search_folder("workspace-outside-b");
     let mut app = app_with(&a, false);
     open_workspace(&mut app, &b);
-    app.workspaces.slots[0].name = "一个很长的项目名字-用来把标签条撑开".to_owned();
-    app.workspaces.slots[1].name = "另一个很长的项目名字-也放不下".to_owned();
+    set_workspace_label(&mut app, 0, "一个很长的项目名字-用来把标签条撑开");
+    set_workspace_label(&mut app, 1, "另一个很长的项目名字-也放不下");
     paint(&mut app);
 
     // 第一个工作区的标签有一部分滚出了可见范围：那一段点不到。
@@ -763,8 +763,8 @@ fn the_workspace_list_menu_lists_all_the_workspaces() {
     let b = search_folder("workspace-menu-b");
     let mut app = app_with(&a, false);
     open_workspace(&mut app, &b);
-    app.workspaces.slots[0].name = "一个很长的项目名字-用来把标签条撑开".to_owned();
-    app.workspaces.slots[1].name = "另一个很长的项目名字-也放不下".to_owned();
+    set_workspace_label(&mut app, 0, "一个很长的项目名字-用来把标签条撑开");
+    set_workspace_label(&mut app, 1, "另一个很长的项目名字-也放不下");
     paint(&mut app);
 
     let list = app.workspace_bar.list.expect("有列出全部工作区的「⌄」");

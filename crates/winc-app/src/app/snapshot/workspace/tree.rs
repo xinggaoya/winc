@@ -82,7 +82,7 @@ fn the_tree_follows_the_current_file_only_when_set_to() {
     app.open_path(&note);
     app.activate_tab(0);
     app.show_global_search(false, None);
-    app.set_sidebar_view(Panel::Files);
+    app.set_active_panel(Panel::Files);
     app.reveal_restored();
     assert!(!src_expanded(&app));
     assert_ne!(selected(&app).as_ref(), Some(&main));

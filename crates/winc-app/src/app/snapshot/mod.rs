@@ -112,6 +112,21 @@ fn use_vscode_keys() {
     crate::keymap::install(crate::keymap::Preset::VsCode, &Default::default());
 }
 
+/// 测试用：把工作区 `index` 的项目名设为 `name`（写到工作区本身上，标签从工作区取名）。
+pub(crate) fn set_workspace_label(app: &mut App, index: usize, name: &str) {
+    let workspace = if index == app.workspaces.active {
+        app.editor.workspace.as_mut()
+    } else {
+        app.workspaces
+            .slots
+            .get_mut(index)
+            .and_then(|slot| slot.scene.editor.workspace.as_mut())
+    };
+    if let Some(workspace) = workspace {
+        workspace.set_alias(Some(name));
+    }
+}
+
 /// 把提交面板挪到左栏：写全名要伸到面板外面，左栏的右边还有编辑区，右栏的右边就是窗口边。
 fn commit_in_left_column(app: &mut App) {
     use winc_config::Panel;

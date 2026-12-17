@@ -15,7 +15,6 @@ use crate::layout::{
     row_actions,
 };
 use crate::view::controls::over;
-use winc_config::Panel;
 
 mod overflow;
 pub(in crate::view) mod terminal_tips;
@@ -97,7 +96,7 @@ fn draw_panel_header(app: &App, frame: &mut Frame<'_>, parts: &PanelParts) {
         app,
         header.x + 10.0,
         header,
-        columns::panel_name(Panel::Search),
+        t!("workspace-sidebar-search"),
         p.text_muted,
         header,
     );

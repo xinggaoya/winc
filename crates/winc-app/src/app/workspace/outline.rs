@@ -400,7 +400,7 @@ impl App {
             return;
         }
         if self.panels.sidebar.visible
-            && self.panels.sidebar.view == Panel::Files
+            && self.panels.layout.active == Panel::Files
             && self.panels.outline.open
         {
             self.toggle_outline_section();
@@ -409,7 +409,7 @@ impl App {
             }
             return;
         }
-        self.set_sidebar_view(Panel::Files);
+        self.set_active_panel(Panel::Files);
         if !self.panels.sidebar.visible {
             self.set_sidebar(true);
         }

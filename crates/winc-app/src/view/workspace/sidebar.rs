@@ -1027,7 +1027,7 @@ pub(in crate::view) fn draw_tree_overflow(app: &App, frame: &mut Frame<'_>) {
 /// 绘制鼠标移开后正在收回的名字：不响应点击，收回到侧栏边缘时消失。
 pub(in crate::view) fn draw_tree_overflow_closing(app: &App, frame: &mut Frame<'_>) {
     // 文件树不在显示时不画：动画途中隐藏了侧栏或切换到其他视图。
-    if !app.sidebar_open() || app.panels.sidebar.view != Panel::Files {
+    if !app.sidebar_open() || app.panels.layout.active != Panel::Files {
         return;
     }
     let Some(ws) = &app.editor.workspace else {

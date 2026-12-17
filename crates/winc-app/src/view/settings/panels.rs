@@ -124,7 +124,6 @@ fn draw_row_at(app: &App, frame: &mut Frame<'_>, row: &PanelRow, at: Rect, clip:
     );
     match row.panel {
         Panel::Files => icons::files(frame, icon, 0.85, p.text_muted, clip),
-        Panel::Search => icons::search(frame, icon, 0.85, p.text_muted, clip),
         Panel::Commit => icons::git(frame, icon, 0.85, p.text_muted, clip),
     }
     let name = crate::view::workspace::columns::panel_name(row.panel);

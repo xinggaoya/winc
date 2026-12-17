@@ -368,9 +368,7 @@ fn is_safe_temp_file(path: &Path) -> bool {
     let temp_dir = std::env::temp_dir();
     #[cfg(unix)]
     {
-        path.starts_with(&temp_dir)
-            || path.starts_with("/tmp/")
-            || path.starts_with("/dev/shm/")
+        path.starts_with(&temp_dir) || path.starts_with("/tmp/") || path.starts_with("/dev/shm/")
     }
     #[cfg(not(unix))]
     {

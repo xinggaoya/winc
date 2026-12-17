@@ -644,8 +644,6 @@ impl App {
                 } else {
                     self.settings.panel_drag = Some(PanelDrag {
                         panel,
-                        from: None,
-                        index: 0,
                         grab,
                         at: (x, y),
                     });

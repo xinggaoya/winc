@@ -865,7 +865,7 @@ impl App {
         if self.git_adopt_repositories([root.clone()]) {
             self.git_read_summaries();
         }
-        let stay = self.panels.sidebar.view == Panel::Commit
+        let stay = self.panels.layout.active == Panel::Commit
             || self.git.commit.busy
             || self.git.branch.running.is_some()
             || !self.git.commit.message_unwritten();
@@ -1007,8 +1007,8 @@ impl App {
     /// 目录里没有仓库时，把提交面板与它的焦点让出来：面板切回文件树，焦点也离开提交面板，
     /// 否则键入的文字会进入看不见的输入框。
     fn leave_commit_view(&mut self) {
-        if self.panels.sidebar.view == Panel::Commit {
-            self.set_sidebar_view(Panel::Files);
+        if self.panels.layout.active == Panel::Commit {
+            self.set_active_panel(Panel::Files);
         }
         if matches!(self.focus, Focus::CommitMessage | Focus::CommitList) {
             let focus = if self.editor.active.is_some() {

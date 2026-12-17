@@ -1101,7 +1101,7 @@ impl App {
         self.editor.choose_spelling(&path);
         self.open_path(&path);
         // 预览后焦点留在文件树；文件树没有显示时（从命令面板执行）焦点留在打开的编辑区。
-        if keep_focus && self.panels.sidebar.visible && self.panels.sidebar.view == Panel::Files {
+        if keep_focus && self.panels.sidebar.visible && self.panels.layout.active == Panel::Files {
             self.set_focus(Focus::Tree);
         }
     }
@@ -1111,7 +1111,7 @@ impl App {
         if !self.panels.sidebar.visible {
             self.set_sidebar(true);
         }
-        self.focus_panel(self.panels.sidebar.view);
+        self.focus_panel(self.panels.layout.active);
     }
 }
 

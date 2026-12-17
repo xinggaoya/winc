@@ -52,8 +52,6 @@ fn draw_column(app: &mut App, frame: &mut Frame<'_>, column: Column) {
         match slot.panel {
             Some(Panel::Files) => sidebar::draw_files_panel(app, frame, *slot),
             Some(Panel::Commit) => caret = git::commit::draw_commit_panel(app, frame),
-            // 全局搜索改用浮在编辑区上的弹窗，不在两栏里绘制。
-            Some(Panel::Search) => {}
             None => {}
         }
     }
@@ -72,7 +70,7 @@ pub(in crate::view) fn draw_right_button(app: &App, frame: &mut Frame<'_>) {
     }
     let p = &*app.palette;
     let hovered = app.pointer.hover == Hover::RightButton;
-    let on = !app.panels.right_hidden;
+    let on = !app.panels.layout.right_hidden;
     // 按钮在窗口右上角，不在中间那一栏的顶栏里：按窗口裁剪。
     draw_button(frame, p, button, app.layout.window, hovered, on);
     let color = if hovered { p.text } else { p.text_muted };
@@ -93,7 +91,6 @@ pub(in crate::view) fn draw_panel_title(
     let color = p.text_muted;
     match panel {
         Panel::Files => icons::files(frame, icon, 0.85, color, header),
-        Panel::Search => icons::search(frame, icon, 0.85, color, header),
         Panel::Commit => icons::git(frame, icon, 0.85, color, header),
     }
     let x = icon.0 + icons::FILE_WIDTH + 6.0;
@@ -104,7 +101,6 @@ pub(in crate::view) fn draw_panel_title(
 pub(in crate::view) fn panel_name(panel: Panel) -> &'static str {
     match panel {
         Panel::Files => t!("workspace-sidebar-files"),
-        Panel::Search => t!("workspace-sidebar-search"),
         Panel::Commit => t!("workspace-sidebar-commit"),
     }
 }

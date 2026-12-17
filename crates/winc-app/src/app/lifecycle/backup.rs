@@ -833,9 +833,9 @@ impl App {
             if index == active {
                 continue;
             }
-            crate::app::workspace::switch::swap_slot(self, index);
+            self.swap_workspace_scene(index);
             done.extend(self.back_up_workspace(force));
-            crate::app::workspace::switch::swap_slot(self, index);
+            self.swap_workspace_scene(index);
         }
         done.extend(self.back_up_workspace(force));
         done

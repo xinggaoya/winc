@@ -745,12 +745,12 @@ fn remote_default_server_dir_and_env_round_trip() {
     assert_eq!(reparsed.remote_env, config.remote_env);
 }
 
-/// `panels` 一节读出各栏的面板，旧的写法里带 `search` 的也读得出。
+/// `panels` 一节读出各栏的面板，旧配置里的 `search` 安静地忽略。
 #[test]
-fn panels_read_the_columns_and_keep_the_old_search() {
+fn panels_read_the_columns_and_drop_the_old_search() {
     let (config, problems) = Config::parse(r#"{"panels":{"left":["files","search"]}}"#);
     assert!(problems.is_empty(), "{problems:?}");
-    assert_eq!(config.panels_left, Some(vec![Panel::Files, Panel::Search]));
+    assert_eq!(config.panels_left, Some(vec![Panel::Files]));
 
     let (config, problems) = Config::parse(r#"{"panels":{"right":["commit"]}}"#);
     assert!(problems.is_empty(), "{problems:?}");

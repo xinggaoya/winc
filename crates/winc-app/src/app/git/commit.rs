@@ -1395,7 +1395,7 @@ impl App {
             if !self.panels.sidebar.visible {
                 self.set_sidebar(true);
             }
-            self.set_sidebar_view(winc_config::Panel::Commit);
+            self.set_active_panel(winc_config::Panel::Commit);
             self.request_redraw();
             return;
         }
@@ -1403,7 +1403,7 @@ impl App {
             self.set_sidebar(true);
         }
         self.show_panel(winc_config::Panel::Commit);
-        self.set_sidebar_view(winc_config::Panel::Commit);
+        self.set_active_panel(winc_config::Panel::Commit);
         self.git_refresh();
         self.set_focus(self.commit_view_focus());
         self.request_redraw();

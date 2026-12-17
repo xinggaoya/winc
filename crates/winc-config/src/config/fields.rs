@@ -1444,10 +1444,10 @@ fn read_string(value: &Json, key: &str, problems: &mut Problems) -> Option<Strin
     }
 }
 
-/// 读取面板列表设置：每一项是面板的种类（`files`、`search`、`commit`、`outline`）。
+/// 读取面板列表设置：每一项是面板的种类（`files`、`commit`）。
 ///
-/// 类型不符时向 `problems` 记录问题并返回 `None`；不认识的面板种类跳过并记录，重复的面板
-/// 只保留第一个。
+/// 类型不符时向 `problems` 记录问题并返回 `None`；不认识的种类跳过并记录，重复的面板
+/// 只保留第一个。旧配置里的 `"search"`（全局搜索面板）安静地忽略：它已改为弹窗。
 fn read_panels(value: &Json, key: &str, problems: &mut Problems) -> Option<Vec<Panel>> {
     let Some(items) = value.as_array() else {
         problems.push(t!("config-not-array", name = key));
@@ -1462,6 +1462,7 @@ fn read_panels(value: &Json, key: &str, problems: &mut Problems) -> Option<Vec<P
         match Panel::from_key(name) {
             Some(panel) if !panels.contains(&panel) => panels.push(panel),
             Some(_) => {}
+            None if name == Panel::LEGACY_SEARCH_KEY => {}
             None => problems.push(t!("config-panel-invalid", name = key, value = name)),
         }
     }

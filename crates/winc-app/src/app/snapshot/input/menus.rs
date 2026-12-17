@@ -382,13 +382,13 @@ fn tab_context_menu_closes_others_right_and_saved() {
     app.run_menu_command(MenuCommand::CloseSaved);
     assert_eq!(names(&app), ["main.rs"]);
 
-    // 「在文件树中显示」：侧栏切回文件树，并选中该文件。
-    app.set_sidebar_view(Panel::Search);
+    // 「在文件树中显示」：切回文件树，并选中该文件。
+    app.set_active_panel(Panel::Commit);
     paint(&mut app);
     let at = tab(&app, 0);
     right_click(&mut app, at);
     app.run_menu_command(MenuCommand::RevealInTree);
-    assert_eq!(app.panels.sidebar.view, Panel::Files);
+    assert_eq!(app.panels.layout.active, Panel::Files);
     let ws = app.editor.workspace.as_ref().unwrap();
     assert_eq!(ws.selected_entry().unwrap().name, "main.rs");
 

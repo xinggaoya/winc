@@ -116,7 +116,7 @@ impl App {
         } else if self.tabs.new_tab.contains(x, y) {
             MenuTarget::NewTabContext
         } else if self.panels.sidebar.visible
-            && self.panels.sidebar.view == winc_config::Panel::Files
+            && self.panels.layout.active == winc_config::Panel::Files
             && (self.layout.tree.contains(x, y) || self.in_tree_overflow(x, y))
             && self.editor.workspace.is_some()
         {

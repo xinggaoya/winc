@@ -133,7 +133,7 @@ fn closing_a_workspace_closes_its_terminal() {
         app.workspaces
             .slots
             .iter()
-            .flat_map(|s| s.terminal.tabs.iter()),
+            .flat_map(|s| s.scene.terminal.tabs.iter()),
     );
     assert!(
         kept.all(|t| t.id != tab),
@@ -226,8 +226,8 @@ fn the_right_column_slides_in_and_out() {
     assert_eq!(app.right_shown(), 1.0, "右栏开着");
 
     // 收起：动画中途右栏只露出一部分。
-    app.panels.right_hidden = true;
-    app.panels.right_motion = Some(crate::app::workspace::columns::RightMotion {
+    app.panels.layout.right_hidden = true;
+    app.panels.layout.right_motion = Some(crate::app::workspace::columns::RightMotion {
         from: 1.0,
         clock: Clock::frozen(
             Duration::from_millis(100),
@@ -241,7 +241,7 @@ fn the_right_column_slides_in_and_out() {
     );
 
     // 动画结束：右栏完全收起来。
-    app.panels.right_motion = Some(crate::app::workspace::columns::RightMotion {
+    app.panels.layout.right_motion = Some(crate::app::workspace::columns::RightMotion {
         from: 1.0,
         clock: Clock::frozen(
             Duration::from_millis(200),

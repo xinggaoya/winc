@@ -159,17 +159,19 @@ fn the_config_decides_which_panels_are_in_which_column() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 全局搜索改用弹窗：配置里留着 `"search"` 时，两栏里也不出现搜索面板。
+/// 全局搜索改用弹窗：旧配置里留着 `"search"` 时，读到配置里就丢掉，两栏里只剩文件树。
 #[test]
-fn the_search_panel_is_not_in_the_columns() {
+fn the_legacy_search_panel_is_dropped_from_the_config() {
     let dir = sample_folder("columns-no-search");
     let mut app = app_with(&dir, false);
-    app.config.panels_left = Some(vec![Panel::Files, Panel::Search]);
+    let (config, problems) =
+        winc_config::Config::parse(r#"{"panels":{"left":["files","search"]}}"#);
+    assert!(problems.is_empty(), "{problems:?}");
+    app.config.panels_left = config.panels_left;
     app.adopt_panels();
     paint(&mut app);
 
     assert_eq!(app.columns().0, vec![Panel::Files]);
-    assert!(app.panel_slot(Panel::Search).is_none());
     assert_eq!(app.layout.left_count, 1);
 
     let _ = std::fs::remove_dir_all(&dir);

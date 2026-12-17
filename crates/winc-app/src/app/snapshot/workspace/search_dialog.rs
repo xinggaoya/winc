@@ -19,7 +19,7 @@ fn the_global_search_opens_a_dialog_over_the_editor() {
     // ⌘⇧F 打开弹窗：侧栏仍停在文件树，焦点在查找输入框。
     app.run_action(Action::FindInFiles);
     assert!(app.search_open());
-    assert_eq!(app.panels.sidebar.view, Panel::Files);
+    assert_eq!(app.panels.layout.active, Panel::Files);
     assert_eq!(app.focus, Focus::GlobalQuery);
 
     // 卡片浮在编辑区上方，不超出编辑区。

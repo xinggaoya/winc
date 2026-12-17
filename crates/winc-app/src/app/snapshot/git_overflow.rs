@@ -29,7 +29,7 @@ fn long_change_app(name: &str, flat: bool, dark: bool) -> (App, PathBuf, CommitN
     app.git.commit.set_flat(flat);
     // 离屏测试没有窗口，改动列表的名字仍要能播放过渡。
     app.git.commit.names.force_animation();
-    app.panels.sidebar.view = Panel::Commit;
+    app.panels.layout.active = Panel::Commit;
     paint(&mut app);
     let row = app
         .hits
