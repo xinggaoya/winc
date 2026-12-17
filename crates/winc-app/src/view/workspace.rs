@@ -4,6 +4,7 @@
 use super::*;
 
 pub(super) mod columns;
+pub(super) mod diagnostics;
 pub(super) mod outline;
 pub(super) mod search;
 pub(super) mod search_dialog;

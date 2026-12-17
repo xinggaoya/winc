@@ -3,7 +3,7 @@
 //! 入口是 [`run`]，由可执行文件 `winc` 调用。`app` 模块放 `App` 的状态与各项功能，`view` 绘制并把
 //! 几何交给 `layout`，`keymap`、`theme`、`icons` 给出快捷键、配色和尺寸，`field` 是单行输入框，
 //! `macos` 放直接调用 `AppKit` 的能力。Windows 上是图形界面程序：从命令行启动时接上该命令行的
-//! 控制台，`--help` 和错误信息输出到该控制台（`windows::attach_console`）。
+//! 控制台，`--help`、`winc plugin` 子命令和错误信息输出到该控制台（`windows::attach_console`）。
 
 // 测试直接在本机的临时目录中准备和检查文件。
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
@@ -19,8 +19,7 @@ mod credentials;
 mod elevated;
 mod field;
 mod frame_log;
-// 桌面的窗口按钮排布只在 Linux 上读取；解析部分在测试中也编译，各平台都能测。
-#[cfg(any(all(unix, not(target_os = "macos")), test))]
+#[cfg(all(unix, not(target_os = "macos")))]
 mod gnome;
 mod icons;
 mod instance;
@@ -101,8 +100,23 @@ pub fn run() {
     });
     #[cfg(windows)]
     windows::attach_console();
-    // `--help` 和无法识别的选项不需要窗口，先处理参数；用法与错误信息按系统语言输出。
-    winc_i18n::set_locale(winc_i18n::Locale::system());
+    // `--help` 和无法识别的选项不需要窗口，先处理参数。用法与错误信息写到终端，按终端的语言
+    // 环境变量选择语言。
+    winc_i18n::set_locale(winc_i18n::Locale::terminal());
+    // `winc plugin` 子命令同样不需要窗口，结果输出后以子命令的退出码结束进程。
+    if let Some(command) = cli::plugin::parse(std::env::args_os().skip(1)) {
+        let code = match command {
+            Ok(command) => {
+                let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
+                app::plugins::run_command(&command, &mut out, &mut err)
+            }
+            Err(message) => {
+                eprintln!("{message}");
+                2
+            }
+        };
+        std::process::exit(code);
+    }
     let args = match cli::parse(std::env::args_os().skip(1)) {
         Ok(args) if args.help => {
             println!("{}", cli::usage());
@@ -130,11 +144,25 @@ pub fn run() {
     // 配置中某个服务器的一项写了无法识别的键时，按内置服务器的设置节提示应写入的位置。
     winc_config::set_settings_sections(winc_lsp::settings_section);
 
-    // 配置必须在加载字体之前读出，第一帧即使用用户指定的字体和字号。读入配置时的问题按系统语言
-    // 描述（语言已在处理参数之前设定），界面语言随后按配置设定。
-    let (config, mut problems) = Config::load();
-    set_locale(config.language.unwrap_or_default().resolve());
-    problems.extend(keymap::install_from(&config));
+    // 首次读取使用系统语言，确定界面语言后按需重新生成提示。
+    let system = winc_i18n::Locale::system();
+    winc_i18n::set_locale(system);
+    let config_path = winc_config::config_path();
+    let (config, mut problems, source) = config_path
+        .as_deref()
+        .map(Config::load_with_source)
+        .unwrap_or_default();
+    let locale = config.language.unwrap_or_default().resolve();
+    set_locale(locale);
+    winc_core::movement::set_word_separators(config.word_separators.as_deref());
+    let shortcuts = keymap::install_from(&config);
+    if let Some(path) = &config_path {
+        if locale != system && !problems.is_empty() && !source.is_empty() {
+            problems = Config::parse_at(path, &source, false).1;
+        }
+        keymap::locate_shortcuts(path, &source, &mut problems, shortcuts);
+    }
+    drop(source);
     app::install_extension_languages(&config);
     app::remote::hosts::install(&config);
     for problem in &problems {
@@ -148,6 +176,7 @@ pub fn run() {
     // 在创建窗口之前读入文件，使第一帧即可显示内容。
     let mut editor = Editor::default();
     editor.tab_width = config.tab_width.unwrap_or(editor.tab_width);
+    editor.set_indent_defaults(config.insert_spaces, config.tab_width);
 
     // 最近打开的目录和上次的现场。测量时不读也不写：测量对象只能是命令行给出的样本文件，
     // 且样本目录不能进入用户的最近列表。
@@ -212,7 +241,10 @@ pub fn run() {
         .and_then(winc_config::terminal_outputs_dir)
     {
         let keep = (state.terminal_outputs())
-            .filter(|_| config.terminal_restore_output != Some(false))
+            .filter(|_| {
+                config.terminal_restore_session != Some(false)
+                    && config.terminal_restore_output != Some(false)
+            })
             .map(str::to_owned)
             .collect();
         app::terminal::output::prune_in_background(dir, keep);
@@ -356,8 +388,6 @@ pub fn run() {
         eprintln!("winc: {problem}");
     }
 
-    // 设置页的改动写回该路径；无法计算路径（没有 HOME）时只修改内存中的配置。
-    let config_path = winc_config::config_path();
     // 临时打开（`--wait`、`-`）和测量时只有这一个窗口：不记现场、不备份，新窗口没有可记录的状态。
     let template = (!args.one_off() && !silent).then(|| winc::Template {
         config_path: config_path.clone(),
@@ -369,7 +399,7 @@ pub fn run() {
     winc.watch_themes(themes_dir);
     let (key, proxy) = winc.reserve();
     // 字体在建窗口之前加载，界面状态一开始就按真实的字体度量排版。
-    let fonts = match cpui_render::FontSystem::new(&app::font_set(&config)) {
+    let fonts = match app::new_font_system(&app::font_set(&config)) {
         Ok(fonts) => fonts,
         Err(e) => {
             eprintln!("winc: 无法初始化渲染：{e}");
@@ -382,12 +412,17 @@ pub fn run() {
     app.watch_git_output();
     winc_editor::proxy::configure(&app.config);
     app.store.config_path = config_path;
-    app.git.commit.set_flat(!state.commit_tree);
+    app.config_notice(&problems);
+    app.git
+        .commit
+        .set_flat(!app.config.git_commit_tree.unwrap_or(state.commit_tree));
     let sort = crate::app::CommitSort::from_key(&state.commit_sort);
     app.git.commit.set_sort(sort);
     app.editor.diff_unified = app.config.diff_inline == Some(true);
     (app.editor).set_align_columns(app.config.align_columns != Some(false));
+    (app.editor).set_render_controls(app.render_control_characters());
     app.editor.diff_collapse = app.config.diff_collapse_unchanged != Some(false);
+    app.editor.diff_indent_heuristic = app.config.diff_indent_heuristic != Some(false);
     app.state = state;
     app.vim_restore_history();
     if restored_folder {
@@ -622,22 +657,41 @@ fn is_wayland<T>(_event_loop: &EventLoop<T>) -> bool {
     false
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_LOCALE: std::cell::Cell<Option<winc_i18n::Locale>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// 返回当前的界面语言。
+pub(crate) fn current_locale() -> winc_i18n::Locale {
+    #[cfg(test)]
+    if let Some(locale) = TEST_LOCALE.get() {
+        return locale;
+    }
+    winc_i18n::locale()
+}
+
 /// 设置界面语言，返回汉字字形所用的语言（[`cjk_language`]）是否随之变化。
 ///
 /// 返回值为 `true` 时已有的渲染器需要重新加载字体。
 pub(crate) fn set_locale(locale: winc_i18n::Locale) -> bool {
     let before = cjk_language();
+    #[cfg(not(test))]
     winc_i18n::set_locale(locale);
+    #[cfg(test)]
+    TEST_LOCALE.set(Some(locale));
     cjk_language() != before
 }
 
 /// 返回汉字字形所用的语言，按界面语言决定。
 ///
-/// 界面为中文时使用简体中文字形，界面文字与字形一致；界面为英文时界面上没有汉字，文件中的
+/// 界面为中文时字形与界面文字的文字系统一致（简体或繁体）；界面为英文时界面上没有汉字，文件中的
 /// 汉字按系统语言选择字形（繁体中文、日文、韩文的地区各用本地字形），返回 `None`。
 pub(crate) fn cjk_language() -> Option<&'static str> {
-    match winc_i18n::locale() {
+    match current_locale() {
         winc_i18n::Locale::ZhCn => Some("zh-cn"),
+        winc_i18n::Locale::ZhHant => Some("zh-hant"),
         winc_i18n::Locale::EnUs => None,
     }
 }

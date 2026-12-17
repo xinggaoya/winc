@@ -46,7 +46,7 @@ pub(in crate::view) fn draw_search_dialog(app: &mut App, frame: &mut Frame<'_>) 
     // 绘制时继续使用折好的行。
     let wraps = {
         let parts = app.panel_parts();
-        let width = PanelParts::text_area(parts.query, parts.case_toggle.x).w;
+        let width = parts.query_text_area().w;
         let (query_focused, replace_focused) = (
             app.focus == Focus::GlobalQuery,
             app.focus == Focus::GlobalReplace,
@@ -110,7 +110,7 @@ fn draw_panel_header(app: &App, frame: &mut Frame<'_>, parts: &PanelParts) {
         let enabled = match tool {
             PanelTool::Refresh | PanelTool::Layout => true,
             PanelTool::OpenDialog => app.editor.workspace.is_some(),
-            PanelTool::Clear | PanelTool::CollapseAll => has_results,
+            PanelTool::Clear | PanelTool::OpenInEditor | PanelTool::CollapseAll => has_results,
         };
         let hovered = enabled && app.pointer.hover == Hover::Panel(PanelButton::Tool(tool));
         draw_button(frame, p, rect, header, hovered, false);
@@ -125,6 +125,7 @@ fn draw_panel_header(app: &App, frame: &mut Frame<'_>, parts: &PanelParts) {
         match tool {
             PanelTool::Refresh => icons::refresh(frame, c, color, header),
             PanelTool::Clear => icons::clear_results(frame, c, color, header),
+            PanelTool::OpenInEditor => icons::open_file(frame, c, color, header),
             PanelTool::OpenDialog => icons::float_window(frame, c, color, header),
             // 图标是点击后换成的显示方式，同日志里文件列表的开关。
             PanelTool::Layout if app.search_tree() => icons::list_view(frame, c, color, header),
@@ -159,6 +160,15 @@ fn draw_panel_inputs(
     let focused = app.focus == Focus::GlobalQuery;
     draw_field_box(app, frame, parts.query, focused, error);
 
+    crate::view::find_bar::draw_history_button(
+        app,
+        frame,
+        parts.history,
+        panel,
+        hovered(PanelButton::History),
+        true,
+    );
+
     // 输入框左端是展开替换的箭头。
     draw_button(
         frame,
@@ -181,13 +191,12 @@ fn draw_panel_inputs(
 
     // 过渡途中文字按过渡结束后的高度排版，只绘制在当前的框内。
     let (query_h, replace_h) = g.settled_field_heights();
-    let lines = |field: Rect, right: f32, height: f32| {
-        let area = PanelParts::text_area(field, right);
+    let lines = |area: Rect, height: f32| {
         // 文字行在第一行的高度上居中。
         let pad = (crate::layout::PANEL_FIELD - AREA_LINE) / 2.0;
-        Rect::new(area.x, field.y + pad, area.w, height - 2.0 * pad)
+        Rect::new(area.x, area.y + pad, area.w, height - 2.0 * pad)
     };
-    let area = lines(parts.query, parts.case_toggle.x, query_h);
+    let area = lines(parts.query_text_area(), query_h);
     let mut caret = frame.within(parts.query, |frame| {
         draw_area_field(
             app,
@@ -216,7 +225,7 @@ fn draw_panel_inputs(
     let folder = app.editor.workspace.is_some();
     let active = g.details_open
         || (folder && (g.include_ignored || g.open_only))
-        || !g.include.text().is_empty()
+        || g.mask_applied()
         || !g.exclude.text().is_empty();
     draw_button(
         frame,
@@ -235,7 +244,10 @@ fn draw_panel_inputs(
             frame.with_opacity(g.replace_share(), |frame| {
                 let focused = app.focus == Focus::GlobalReplace;
                 draw_field_box(app, frame, parts.replace, focused, false);
-                let area = lines(parts.replace, parts.replace_all.x, replace_h);
+                let area = lines(
+                    PanelParts::text_area(parts.replace, parts.replace_all.x),
+                    replace_h,
+                );
                 let c = frame.within(parts.replace, |frame| {
                     draw_area_field(
                         app,
@@ -303,12 +315,18 @@ fn draw_panel_inputs(
                     let right = if focus == Focus::GlobalExclude {
                         parts.ignored_toggle.x - 2.0
                     } else {
-                        parts.open_toggle.x - 2.0
+                        parts.mask_toggle.x - 2.0
                     };
                     let area = Rect::new(end + 8.0, rect.y, (right - end - 8.0).max(0.0), rect.h);
                     let c = draw_bar_field(app, frame, area, field, placeholder, focused);
                     caret = caret.or(c);
                 }
+                // 文件掩码开关：掩码有内容且应用时用强调色；关掉时文字留着，淡色。
+                let button = parts.mask_toggle;
+                let on = g.mask_applied();
+                draw_button(frame, p, button, panel, hovered(PanelButton::Mask), on);
+                let color = if on { p.accent } else { p.text_muted };
+                icons::wildcard(frame, center(button), color, panel);
                 // 没有打开目录时两个开关宽度为 0，不绘制（见 `PanelParts::new`）。
                 if folder {
                     let button = parts.ignored_toggle;
@@ -561,8 +579,13 @@ fn draw_result_row(
             let solid = over(p.popup_bg, background);
             let cover = Rect::new(left, pill.y, pill.right() - left, pill.h);
             let r = RADIUS_ROW;
-            frame.rect_clipped(cover, [0.0, r, r, 0.0], solid, area);
+            if app.has_wallpaper() {
+                frame.surface_clipped(cover, 0.0, solid, area);
+            } else {
+                frame.rect_clipped(cover, [0.0, r, r, 0.0], solid, area);
+            }
             fade(
+                app,
                 frame,
                 Rect::new(left - COVER_FADE, pill.y, COVER_FADE, pill.h),
                 solid,

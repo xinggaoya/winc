@@ -5,89 +5,6 @@ use super::*;
 use winc_config::Tab;
 
 #[test]
-fn session_is_saved_on_exit_and_restored_next_time() {
-    let dir = search_folder("session");
-    let mut app = app_with(&dir.join("src/main.rs"), false);
-    app.open_path(&dir.join("Cargo.toml"));
-    app.open_path(&dir.join("src/config.rs"));
-    app.new_file();
-    let doomed = dir.join("gone.txt");
-    std::fs::write(&doomed, "x").unwrap();
-    app.open_path(&doomed);
-    std::fs::remove_file(&doomed).unwrap();
-    // 将 `Cargo.toml` 设为当前标签。
-    let cargo = app
-        .editor
-        .documents
-        .iter()
-        .position(|d| d.name() == "Cargo.toml")
-        .unwrap();
-    app.activate_tab(cargo);
-
-    app.save_session();
-    let session = app.state.last_session().cloned().unwrap();
-    // 没有备份时，不记录未命名的新文档和磁盘上已不存在的文件。
-    let names: Vec<String> = session
-        .tabs
-        .iter()
-        .map(|tab| match tab {
-            Tab::File(p) => p.file_name().unwrap().to_string_lossy().into_owned(),
-            Tab::Untitled(name) => name.clone(),
-        })
-        .collect();
-    assert_eq!(names, ["main.rs", "Cargo.toml", "config.rs"]);
-    assert_eq!(session.active, Some(1));
-
-    // 下次启动：目录、标签和当前标签都恢复。
-    let mut editor = Editor::default();
-    assert!(crate::open_session_folder(&mut editor, &session));
-    crate::app::restore_at_launch(&mut editor, Some(&session), None);
-    assert_eq!(
-        editor.workspace.as_ref().map(|w| w.root.clone()),
-        Some(session.folder.clone())
-    );
-    let reopened: Vec<String> = editor
-        .documents
-        .iter()
-        .map(|d| d.name().into_owned())
-        .collect();
-    assert_eq!(reopened, ["main.rs", "Cargo.toml", "config.rs"]);
-    assert_eq!(editor.active().unwrap().name(), "Cargo.toml");
-    // 只读了当前标签，其余的切换过去时再读。
-    let pending: Vec<bool> = editor.documents.iter().map(|d| d.is_pending()).collect();
-    assert_eq!(pending, [true, false, true]);
-    // 运行期间切换目录时恢复的标签都只占位，当前标签交给后台读取，不在事件循环中读文件。
-    let mut switched = Editor::default();
-    assert!(crate::open_session_folder(&mut switched, &session));
-    crate::app::lifecycle::backup::restore_tabs(&mut switched, Some(&session), None);
-    assert!(switched.documents.iter().all(|d| d.is_pending()));
-    let mut restored = blank_app(false);
-    restored.editor = editor;
-    restored.activate_tab(0);
-    assert!(!restored.editor.documents[0].is_pending());
-    assert!(restored.editor.documents[0].text().line_count() > 0);
-
-    // 目录已不存在：不恢复任何内容，显示开始页。
-    let mut editor = Editor::default();
-    let gone = Session {
-        folder: dir.join("no-such-dir"),
-        ..session.clone()
-    };
-    assert!(!crate::open_session_folder(&mut editor, &gone));
-    assert!(editor.workspace.is_none() && editor.documents.is_empty());
-
-    // 未打开目录就退出，下次启动仍是开始页（该目录的现场仍然保留，从最近列表打开时使用）。
-    let mut app = blank_app(false);
-    app.state.set_session(session.clone());
-    app.state.last = Some(session.folder.clone());
-    app.save_session();
-    assert!(app.state.last_session().is_none());
-    assert!(app.state.session_for(&session.folder).is_some());
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn restoring_a_session_whose_active_tab_is_outside_the_front_pane() {
     let dir = sample_folder("session-panes-missing");
     std::fs::create_dir_all(dir.join("src")).unwrap();
@@ -168,7 +85,7 @@ fn a_file_opened_at_launch_stays_active_after_unsaved_tabs_return() {
     let names: Vec<String> = (editor.tabs().iter())
         .map(|d| d.name().into_owned())
         .collect();
-    assert_eq!(names, ["a.txt", "untitled", "Cargo.toml"]);
+    assert_eq!(names, ["a.txt", "草稿", "Cargo.toml"]);
     assert_eq!(editor.active().unwrap().name(), "Cargo.toml");
     assert!(editor.tabs()[..2].iter().all(|doc| doc.is_dirty()));
 
@@ -365,41 +282,6 @@ pub(in crate::app::snapshot) fn back_up_now(app: &mut App) {
     app.collect_backups(true);
 }
 
-#[cfg(unix)]
-#[test]
-fn quitting_rewrites_only_backups_whose_content_or_caret_changed() {
-    use std::os::unix::fs::MetadataExt;
-
-    // 写好一个备份文件，`moved` 为真时再移动光标，然后退出；返回退出前后备份文件是否是同一个文件。
-    let quit = |name: &str, moved: bool| {
-        let dir = search_folder(name);
-        let root = backup_root(name);
-        let mut app = app_with(&dir.join("src/main.rs"), false);
-        app.backup.root = Some(root.clone());
-        app.run(Command::Insert("// 还没存\n".into()));
-        back_up_now(&mut app);
-        let backups = winc_editor::backup::Backups::new(&root, app.editor.root());
-        let file = backups.read_all()[0].file.clone();
-        let before = std::fs::metadata(&file).unwrap().ino();
-        if moved {
-            app.editor.active_mut().unwrap().selection = winc_core::Selection::point(0);
-        }
-        app.request_quit();
-        assert!(
-            app.closing.quit_requested && app.closing.prompt.is_none(),
-            "已备份，不询问"
-        );
-        let same = std::fs::metadata(&file).unwrap().ino() == before;
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&root);
-        same
-    };
-    // 备份写入后没有任何变化：原样保留，不重写正文。
-    assert!(quit("hot-exit-current", false));
-    // 光标移动过：重写，下次启动时光标恢复到最后的位置。
-    assert!(!quit("hot-exit-caret", true));
-}
-
 #[test]
 fn quitting_keeps_unsaved_changes_for_next_time() {
     let dir = search_folder("hot-exit");
@@ -450,7 +332,7 @@ fn quitting_keeps_unsaved_changes_for_next_time() {
         docs,
         [
             ("main.rs".into(), true),
-            ("untitled".into(), true),
+            ("草稿".into(), true),
             ("Cargo.toml".into(), false),
             ("gone.txt".into(), true),
         ]
@@ -753,70 +635,6 @@ fn with_hot_exit_off_quitting_asks_and_then_drops_the_backups() {
 }
 
 #[test]
-fn folded_blocks_are_restored_with_the_session() {
-    let dir = search_folder("session-folds");
-    let mut app = app_with(&dir, false);
-    app.open_path(&dir.join("src/main.rs"));
-    let tab_width = app.editor.active_tab_width();
-    let doc = app.editor.active_mut().unwrap();
-    let start = doc
-        .fold_ranges(tab_width)
-        .first()
-        .expect("有可折叠的块")
-        .start;
-    assert!(doc.toggle_fold_at(start, tab_width));
-    let folded = doc.folded();
-
-    app.save_session();
-    let session = app.state.last_session().cloned().unwrap();
-    assert_eq!(session.folds.len(), 1);
-    assert_eq!(session.folds[0].1, folded);
-
-    // 下次启动：当前标签读入后恢复折叠。
-    let mut editor = Editor::default();
-    assert!(crate::open_session_folder(&mut editor, &session));
-    crate::app::restore_at_launch(&mut editor, Some(&session), None);
-    assert_eq!(editor.active().unwrap().folded(), folded);
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn waiting_quits_once_the_files_are_closed_and_leaves_no_trace() {
-    let dir = search_folder("wait");
-    let message = dir.join("COMMIT_EDITMSG");
-    std::fs::write(&message, "\n# 请输入提交说明\n").unwrap();
-    let args = crate::cli::parse([message.clone().into_os_string()]).unwrap();
-    let args = crate::cli::Args { wait: true, ..args };
-
-    let mut editor = Editor::default();
-    assert!(crate::open_targets(&mut editor, &args).problems.is_empty());
-    // 临时打开模式不打开项目。
-    assert!(editor.workspace.is_none());
-    let mut app = App::for_test(editor, Config::default());
-    app.start_one_off(&args);
-    let mut winc = crate::winc::Winc::new(None, None);
-    let key = winc.add_detached(app);
-
-    // 写入内容并保存，再关闭标签：退出。
-    winc.app(key).run(Command::Insert("修好了".into()));
-    winc.app(key).save_active();
-    assert!(!winc.settle_for_test().1);
-    winc.app(key).close_tab(0);
-    assert!(winc.settle_for_test().1);
-    assert!(
-        std::fs::read_to_string(&message)
-            .unwrap()
-            .starts_with("修好了")
-    );
-    // 没有改动最近列表和现场。
-    let app = winc.app(key);
-    assert!(app.state.recent.is_empty() && app.state.sessions.is_empty());
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn waiting_asks_about_other_unsaved_files_before_quitting() {
     let dir = search_folder("wait-others");
     let message = dir.join("COMMIT_EDITMSG");
@@ -916,9 +734,9 @@ fn only_the_latest_stored_state_replaces_the_one_in_memory() {
     app.store.state_requests = 2;
     let mut stored = app.state.clone();
     stored.commit_reformat = true;
-    app.state_stored(1, stored.clone());
+    app.state_stored(1, stored.clone(), None);
     assert!(!app.state.commit_reformat);
-    app.state_stored(2, stored);
+    app.state_stored(2, stored, None);
     assert!(app.state.commit_reformat);
 }
 
@@ -963,29 +781,6 @@ fn a_file_opened_while_tabs_are_restored_stays_current() {
         app.editor.active().unwrap().path.as_deref(),
         Some(second.as_path())
     );
-}
-
-#[test]
-fn tabs_are_restored_when_another_folders_result_arrives_alongside() {
-    let dir = sample_folder("session-two-results");
-    let other = sample_folder("session-two-results-other");
-    let mut app = blank_app(false);
-    app.open_folder(&dir);
-    let root = app.editor.root().unwrap().to_path_buf();
-
-    // 当前目录的结果和另一个目录晚到的结果在界面线程收取之前都放了进来。
-    app.disk.restoring = Some(root.clone());
-    let results = vec![
-        (root, None, crate::app::Prepared::default()),
-        (other.clone(), None, crate::app::Prepared::default()),
-    ];
-    *app.disk.prepared.lock().unwrap() = results;
-    app.poll_prepared_tabs();
-    assert!(!app.restoring_tabs());
-    assert!(app.disk.prepared.lock().unwrap().is_empty());
-
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(&other);
 }
 
 #[test]

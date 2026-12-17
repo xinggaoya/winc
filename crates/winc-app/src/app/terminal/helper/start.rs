@@ -135,17 +135,20 @@ pub(in crate::app) fn launch(
 ) -> Launch {
     if let Some(at) = winc_backend::locate(&bytes_path(&cwd)) {
         use winc_backend::remote::{Host, Shell};
+        // 用户为这台主机设置的 shell 在没有选定 shell 时使用。
+        let own = crate::app::remote::hosts::shell(&at.target);
         // 登录 shell 是 cmd 或 PowerShell 的 Windows 主机：`shell` 是检测到的整条启动命令。
         let host = winc_backend::remote::host(&at.target);
         if let Some(Host::Windows(login @ (Shell::Cmd | Shell::PowerShell))) = host {
-            return windows_launch(&at, login, shell);
+            return windows_launch(&at, login, shell.or(own.as_deref()));
         }
-        let ready = crate::app::remote::shell_ready(&at.target);
+        let scripts = crate::app::remote::script_root(&at.target);
         // 只接受那台主机上的绝对路径（由调用方按检测到的 shell 确认）；本机的命令不适用。
-        let shell = shell
-            .and_then(super::shells::program_path)
-            .filter(|path| path.starts_with('/'));
-        return remote_launch(&at, integration, ready, shell.as_deref(), host);
+        // 为这台主机设置的 shell 是用户写明的，也可以只写程序名，在那里的 `PATH` 中查找。
+        let shell = (shell.and_then(super::shells::program_path))
+            .filter(|path| path.starts_with('/'))
+            .or_else(|| own.as_deref().and_then(super::shells::program_path));
+        return remote_launch(&at, integration, scripts.as_deref(), shell.as_deref(), host);
     }
     // Windows 上 `/` 开头的目录来自 WSL 中的 shell，不是 Windows 程序可用的工作目录。
     let cwd = if windows && cwd.first() == Some(&b'/') {
@@ -195,21 +198,23 @@ pub(in crate::app) fn launch(
 pub(in crate::app) fn remote_launch(
     at: &winc_backend::Location,
     integration: Integration,
-    ready: bool,
+    scripts: Option<&str>,
     shell: Option<&str>,
     host: Option<winc_backend::remote::Host>,
 ) -> Launch {
-    use winc_backend::remote::Host;
-
-    // 集成脚本已写到那台主机上（`ready`）时由其中的启动脚本启动 shell（见
+    // 集成脚本已写到那台主机上（`scripts` 有值）时由其中的启动脚本启动 shell（见
     // `winc_pty::scripts`），否则直接启动登录 shell。`shell` 是那台主机上的路径，由调用方
     // 确认过在那台主机上存在。
-    let start = match (integration, shell) {
-        (Integration::On { prompt, python }, _) if ready => {
-            winc_pty::scripts::remote_command(prompt, python, shell, host == Some(Host::Unix))
-        }
-        (_, Some(shell)) => format!("exec {} -l", winc_pty::scripts::single_quoted(shell)),
-        (_, None) => "exec $SHELL -l".to_owned(),
+    let start = match (integration, shell, scripts) {
+        (Integration::On { prompt, python }, _, Some(dir)) => winc_pty::scripts::remote_command(
+            prompt,
+            python,
+            shell,
+            host.is_some_and(|host| !host.is_windows()),
+            dir,
+        ),
+        (_, Some(shell), _) => format!("exec {} -l", winc_pty::scripts::single_quoted(shell)),
+        (_, None, _) => "exec $SHELL -l".to_owned(),
     };
     let start = host_env::with_posix_env(start, &at.target);
     let dir = winc_pty::scripts::single_quoted(&posix_dir(at, host));
@@ -274,9 +279,10 @@ pub(in crate::app) fn windows_launch(
             .map(|word| quote(word))
             .collect::<Vec<_>>()
             .join(" ");
+        let env = host_env::powershell_env(&at.target, &[]);
         match dir {
-            Some(dir) => format!("Set-Location -LiteralPath {}; & {run}", quote(&dir)),
-            None => format!("& {run}"),
+            Some(dir) => format!("{env}Set-Location -LiteralPath {}; & {run}", quote(&dir)),
+            None => format!("{env}& {run}"),
         }
     };
     let mut args = terminal_ssh_args(at);
@@ -365,6 +371,14 @@ pub(in crate::app) fn environment(
         env.push((b"LANG".to_vec(), format!("{name}.UTF-8").into_bytes()));
     }
     env
+}
+
+/// 运行配置可能在登录环境就绪前就已排队，向辅助进程发送时才补上套接字。
+pub(super) fn apply_agent(env: &mut Vec<(Vec<u8>, Vec<u8>)>) {
+    if let Some(socket) = winc_backend::remote::agent_socket() {
+        env.retain(|(k, _)| k != b"SSH_AUTH_SOCK");
+        env.push((b"SSH_AUTH_SOCK".to_vec(), os_bytes(&socket)));
+    }
 }
 
 /// 返回让 `git` 在本应用中编辑文件的命令；取不到本程序的路径时返回 `None`。

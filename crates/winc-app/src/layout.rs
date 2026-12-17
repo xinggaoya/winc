@@ -3,8 +3,6 @@
 //! 坐标和尺寸的单位均为逻辑像素，原点在窗口左上角。[`Layout::compute`] 根据窗口大小和界面
 //! 状态一次算出主要区域；查找条、快速打开面板、设置页等的内部部件由各自的 `*Parts` 类型计算。
 
-use std::sync::atomic::{AtomicU32, Ordering};
-
 use cpui_render::{Color, Frame, Rect};
 
 use winc_config::ThemeChoice;
@@ -17,6 +15,7 @@ use crate::theme::*;
 mod columns;
 mod dialog;
 mod overlays;
+mod plugin_input;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -26,6 +25,7 @@ mod wrap;
 pub use columns::*;
 pub use dialog::*;
 pub use overlays::*;
+pub use plugin_input::*;
 pub use settings::panels::*;
 pub use settings::*;
 pub use workspace::panel::*;
@@ -91,6 +91,8 @@ pub struct Layout {
     pub workspaces: Rect,
     /// 顶栏中放置标签和新建按钮的区域。
     pub tabs: Rect,
+    /// 前台窗格标签栏下方的插件工具栏，没有可见按钮时高度为 0。
+    pub plugin_toolbar: Rect,
     /// 标签栏右端切换「源代码 / 分栏 / 预览」的三个按钮（仅 SVG 等可预览的文件有，见
     /// [`preview_segments`]）；没有时为空矩形，由 `App::relayout` 放置。
     pub preview: Rect,
@@ -161,7 +163,8 @@ impl Layout {
     /// - `search_height`：全局搜索弹窗的高度，0 为关闭。
     /// - `gutter_width`：行号栏的宽度。
     /// - `status_height`：窗口底部留给状态栏的高度。
-    /// - `left_end`：应用在顶栏左端绘制的窗口按钮的右端，左端没有按钮时为 0。
+    /// - `left_end`：顶栏左端的窗口按钮（红绿灯或应用绘制的窗口按钮）的右端，左端没有按钮时
+    ///   为 0。
     #[allow(clippy::too_many_arguments)]
     pub fn compute(
         width: f32,
@@ -321,7 +324,6 @@ impl Layout {
         } else {
             Rect::default()
         };
-
         Layout {
             window,
             workspaces: Rect::default(),
@@ -343,6 +345,7 @@ impl Layout {
             controls: Rect::default(),
             controls_left: Rect::default(),
             tabs,
+            plugin_toolbar: Rect::default(),
             preview: Rect::default(),
             browser: Rect::default(),
             run_file: Rect::default(),
@@ -367,6 +370,32 @@ impl Layout {
             git_panel: Rect::default(),
             git_divider: Rect::default(),
         }
+    }
+
+    /// 在前台窗格的编辑区上沿留出插件工具栏，保持编辑区下沿不变。
+    pub(crate) fn reserve_plugin_toolbar(&mut self) {
+        let editor = self.editor;
+        let h = PLUGIN_TOOLBAR_HEIGHT.min(editor.h);
+        if h <= 0.0 || editor.w <= 0.0 {
+            return;
+        }
+        self.plugin_toolbar = Rect::new(editor.x, editor.y, editor.w, h);
+        for content in [&mut self.editor, &mut self.gutter, &mut self.text] {
+            content.y += h;
+            content.h -= h;
+        }
+        if self.search.h > 0.0 {
+            self.search.y += h;
+        }
+    }
+
+    /// 将快速打开面板放在窗口中央，`top` 为上方栏位的下沿。
+    pub(crate) fn place_picker(&mut self, rows: usize, top: f32) {
+        let window = self.window;
+        let w = PICKER_WIDTH.min(window.w - 48.0).max(0.0);
+        let h = BAR_HEIGHT + rows as f32 * PICKER_ROW + 2.0 * PICKER_PAD;
+        let x = (window.x + (window.w - w) / 2.0).round();
+        self.picker = Rect::new(x, top + 8.0, w, h);
     }
 
     /// 返回查找条中各部件的位置（见 [`SearchParts`]）。
@@ -637,6 +666,8 @@ pub enum Scrollbar {
     Picker,
     /// 「在文件中查找」对话框或底部「搜索」标签中结果列表的竖直滚动条。
     SearchResults,
+    /// 「在文件中查找」对话框或底部「搜索」标签中预览区的水平滚动条。
+    SearchPreview,
     /// 提交视图改动列表的竖直滚动条。
     Commit,
     /// 文件视图底部大纲符号列表的竖直滚动条。

@@ -79,6 +79,12 @@ impl State {
             .take(MAX_TOOL_CHOICES)
             .collect();
 
+        let approved_plugins = read_approved_plugins(root);
+        let plugin_sources = read_plugin_sources(root);
+        let plugin_trees = read_plugin_trees(root, &plugin_sources);
+        let plugin_updates = read_plugin_updates(root);
+        let plugin_inputs = read_plugin_inputs(root);
+
         // 指纹是 64 位，存成十六进制字符串：JSON 的数字按 f64 读，精度不够，装不下。
         let trusted_repos = root
             .get("trustedRepos")
@@ -116,6 +122,15 @@ impl State {
             badges,
             tool_choices,
             approved_commands,
+            approved_plugins,
+            plugin_sources,
+            plugin_trees,
+            plugin_updates,
+            community_plugins_allowed: root
+                .get("communityPluginsAllowed")
+                .and_then(Json::as_bool)
+                .unwrap_or(false),
+            plugin_inputs,
             trusted_repos,
             remote_keys,
             vim_marks,
@@ -123,7 +138,7 @@ impl State {
             vim_searches,
             ..State::default()
         };
-        state.lsp_approved = root
+        state.lsp.approved = root
             .get("lspApproved")
             .and_then(Json::as_array)
             .unwrap_or_default()
@@ -131,14 +146,17 @@ impl State {
             .filter_map(Json::as_str)
             .map(str::to_owned)
             .collect();
-        state.lsp_ignored = root
-            .get("lspIgnored")
-            .and_then(Json::as_array)
-            .unwrap_or_default()
-            .iter()
-            .filter_map(Json::as_str)
-            .map(PathBuf::from)
-            .collect();
+        let project_paths = |key| {
+            root.get(key)
+                .and_then(Json::as_array)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Json::as_str)
+                .map(PathBuf::from)
+                .collect()
+        };
+        state.lsp.ignored = project_paths("lspIgnored");
+        state.lsp.disabled = project_paths("lspDisabled");
         // 目录的现场：没有记目录的不认。
         let folder_session = |value: &Json, earlier: &mut Vec<_>| {
             let folder = value.get("folder")?.as_str().filter(|f| !f.is_empty())?;
@@ -191,6 +209,14 @@ impl State {
             .take(MAX_COMMIT_MESSAGES)
             .map(str::to_owned)
             .collect();
+        state.search_history = (root.get("searchHistory").and_then(Json::as_array))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Json::as_str)
+            .filter(|q| !q.is_empty())
+            .take(MAX_COMMIT_MESSAGES)
+            .map(str::to_owned)
+            .collect();
         state.commit_check_todo = root.get("commitCheckTodo").and_then(Json::as_bool) == Some(true);
         state.commit_reformat = root.get("commitReformat").and_then(Json::as_bool) == Some(true);
         state.commit_fix = root.get("commitFix").and_then(Json::as_bool) == Some(true);
@@ -200,6 +226,8 @@ impl State {
             .unwrap_or(false);
         state.markdown_toc_pinned =
             root.get("markdownTocPinned").and_then(Json::as_bool) == Some(true);
+        state.markdown_code_nowrap =
+            root.get("markdownCodeNowrap").and_then(Json::as_bool) == Some(true);
         state.vim_keys_noticed = root.get("vimKeysNoticed").and_then(Json::as_bool) == Some(true);
         state.recent_languages = (root.get("recentLanguages").and_then(Json::as_array))
             .unwrap_or_default()
@@ -218,6 +246,10 @@ impl State {
             .map(|width| width as f32);
         state.window = root
             .get("window")
+            .and_then(Json::as_object)
+            .and_then(window_frame);
+        state.settings_window = root
+            .get("settingsWindow")
             .and_then(Json::as_object)
             .and_then(window_frame);
         state.setup_pending = root.get("setupPending").and_then(Json::as_bool) == Some(true);
@@ -242,6 +274,8 @@ impl State {
                 state.sign_off_repos.push(path);
             }
         }
+        state.favorite_branches = favorite_branches(root.get("favoriteBranches"));
+        state.changelists = changelists::read_changelists(root.get("changelists"));
 
         // 旧格式只记单个 `session`，即上次退出时的目录。
         if let Some(old) =

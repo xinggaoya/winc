@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use winc_editor::{LoadedFile, ReadProgress};
 
 use super::*;
+use crate::app::lsp::LspSource;
 use crate::app::tickets::Tickets;
 
 /// 当前标签正在读取时，最多保留上一帧不绘制多久。
@@ -95,6 +96,12 @@ impl App {
         &mut self,
         jumps: Vec<(DocumentId, winc_editor::goto::TargetPos)>,
     ) {
+        for index in 0..self.editor.documents.len() {
+            let doc = &self.editor.documents[index];
+            if !doc.is_pending() {
+                self.config_opened(doc.id);
+            }
+        }
         for (id, pos) in jumps {
             let then: Then = Box::new(move |app| app.jump_to_target(pos));
             self.disk.loads.then.push((id, then));
@@ -149,42 +156,13 @@ impl App {
             if self.disk.loads.since.is_some_and(|(s, _)| s == id) {
                 self.disk.loads.since = None;
             }
-            // 已不存在的文件不再留在最近打开的文件中：快速打开里点开的可能是别处删掉的文件。
-            if let Some(path) = loaded.missing() {
-                let path = path.to_path_buf();
-                self.forget_recent(&[path]);
-            }
-            let created = loaded.new_file();
             // 标签可能在后台工作区里：读好的内容要送到那个工作区去，不然后台读好的文件没人换入，
             // 切回那个工作区时还是「正在读取」。
-            let Some(index) = self.with_workspace_document(id, |app| {
-                let index = app.editor.finish_load(loaded)?;
-                // 十六进制视图跟着所属的工作区走：在那个工作区里唤回它，文档下标才对得上。
-                app.wake_hex(index);
-                // 先回到上次的位置，为它记录的跳转（`run_when_loaded`）在后，以跳转为准。
-                app.restore_text_place(index);
-                // 未读取的标签不参与磁盘同步，读取期间文件可能再次被修改：读完后按路径同步一次元数据。
-                if let Some(path) = app.editor.documents[index].path.clone() {
-                    app.sync_documents(|p| p == path);
-                }
-                app.diff_source_loaded(index);
-                // 命令的报错记在这个标签上：读好的文件带上它。
-                app.run_problems_opened(index);
-                Some(index)
-            }) else {
+            if self
+                .with_workspace_document(id, |app| app.accept_loaded_file(id, loaded))
+                .is_none()
+            {
                 continue;
-            };
-            let Some(index) = index else {
-                continue;
-            };
-            self.lsp_opened(id);
-            // 不是当前标签时记录的动作保留，再次切到该标签时由 `run_when_loaded` 执行。
-            if self.editor.active == Some(index) {
-                self.loaded_active();
-                self.run_when_loaded();
-                if created {
-                    self.announce_new_file();
-                }
             }
         }
         // 已关闭的标签不再等待读取结果。
@@ -192,9 +170,41 @@ impl App {
         self.disk.loads.then.retain(|(id, _)| live.contains(id));
     }
 
+    pub(super) fn accept_loaded_file(&mut self, id: DocumentId, loaded: LoadedFile) {
+        // 已不存在的文件不再留在最近打开的文件中：快速打开里点开的可能是别处删掉的文件。
+        if let Some(path) = loaded.missing() {
+            let path = path.to_path_buf();
+            self.forget_recent(&[path]);
+        }
+        let created = loaded.new_file();
+        let Some(index) = self.editor.finish_load(loaded) else {
+            return;
+        };
+        self.wake_hex(index);
+        // 先回到上次的位置，为它记录的跳转（`run_when_loaded`）在后，以跳转为准。
+        self.restore_text_place(index);
+        self.lsp_opened(id);
+        self.run_problems_opened(index);
+        self.decide_manifest(id);
+        self.apply_plugin_problems_to_document(id);
+        // 未读取的标签不参与磁盘同步，读取期间文件可能再次被修改：读完后按路径同步一次元数据。
+        if let Some(path) = self.editor.documents[index].path.clone() {
+            self.sync_documents(|p| p == path);
+        }
+        self.diff_source_loaded(index);
+        // 不是当前标签时记录的动作保留，再次切到该标签时由 `run_when_loaded` 执行。
+        if self.editor.active == Some(index) {
+            self.loaded_active();
+            self.run_when_loaded();
+            if created {
+                self.announce_new_file();
+            }
+        }
+    }
+
     /// 当前标签刚读取完成：重新布局、提示只读的原因并请求重绘，保留刚恢复的视口。
     fn loaded_active(&mut self) {
-        self.caches.sticky_cache = None;
+        self.caches.sticky_cache.clear();
         self.relayout();
         self.announce_readonly();
         self.clamp_scroll();
@@ -246,7 +256,7 @@ impl App {
         path: &Path,
         then: impl FnOnce(&mut App) + 'static,
     ) {
-        self.open_then(path, false, then);
+        self.open_then(path, false, None, then);
     }
 
     /// 同 [`Self::open_path_then`]，启用预览标签时在预览标签中打开（见 [`App::preview_path`]）。
@@ -255,16 +265,28 @@ impl App {
         path: &Path,
         then: impl FnOnce(&mut App) + 'static,
     ) {
-        self.open_then(path, self.preview_on_click(), then);
+        self.open_then(path, self.preview_on_click(), None, then);
     }
 
-    fn open_then(&mut self, path: &Path, preview: bool, then: impl FnOnce(&mut App) + 'static) {
+    /// 打开诊断或导航结果，读取前记录提供位置的服务器。
+    pub(in crate::app) fn open_lsp_path_then(
+        &mut self,
+        path: &Path,
+        source: Option<LspSource>,
+        then: impl FnOnce(&mut App) + 'static,
+    ) {
+        self.open_then(path, false, source, then);
+    }
+
+    fn open_then(
+        &mut self,
+        path: &Path,
+        preview: bool,
+        source: Option<LspSource>,
+        then: impl FnOnce(&mut App) + 'static,
+    ) {
         let from = self.editor.active().map(|d| d.id);
-        if preview {
-            self.preview_path(path);
-        } else {
-            self.open_path(path);
-        }
+        self.open_file(path, preview, false, None, source);
         let switched = self.editor.active().map(|d| d.id) != from;
         self.when_loaded(move |app| {
             then(app);

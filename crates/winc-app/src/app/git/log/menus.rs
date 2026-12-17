@@ -25,6 +25,7 @@ impl App {
         };
         let view = self.log_view();
         let rev = view.and_then(|v| match &v.compare {
+            Some(c) if c.worktree => Some(c.from.clone()),
             Some(c) => Some(c.to.clone()),
             None => v.selected_oid().map(str::to_owned),
         });
@@ -38,10 +39,11 @@ impl App {
             rev = short(&rev)
         );
         let sender = self.git.log.results.0.clone();
+        let indent_heuristic = self.editor.diff_indent_heuristic;
         self.spawn_git(UserEvent::GitLog, move |tool| {
             let view = tool
                 .map_err(|e| unusable(&e))
-                .and_then(|git| local_diff(&git, &root, &rev, &path))
+                .and_then(|git| local_diff(&git, &root, &rev, &path, &path, indent_heuristic))
                 .map(Box::new);
             let _ = sender.send(Loaded::LocalDiff { title, view });
         });
@@ -59,13 +61,96 @@ impl App {
         });
     }
 
+    /// 根据引用本身解析对应的右键菜单目标（分支操作或标签操作）；不属于当前仓库的分支/标签或分离
+    /// `HEAD` 时返回 `None`。
+    pub(in crate::app) fn menu_target_for_ref(&self, reference: &Ref) -> Option<MenuTarget> {
+        if self.active_log_root() != self.git.root.as_deref() {
+            return None;
+        }
+        match reference {
+            Ref::Head(name) | Ref::Branch(name) => self
+                .git
+                .branches
+                .iter()
+                .position(|b| !b.remote && b.name == *name)
+                .map(MenuTarget::BranchOps),
+            Ref::Remote(name) => self
+                .git
+                .branches
+                .iter()
+                .position(|b| b.remote && b.name == *name)
+                .map(MenuTarget::BranchOps),
+            Ref::Tag(name) => self
+                .git
+                .tags
+                .iter()
+                .position(|t| t == name)
+                .map(MenuTarget::TagOps),
+            Ref::Detached => None,
+        }
+    }
+
+    /// 右键点在日志提交行的分支/标签徽章，或完整引用弹窗的某一行上：返回该分支/标签专属菜单目标。
+    pub(in crate::app) fn log_ref_context_target(&mut self, x: f32, y: f32) -> Option<MenuTarget> {
+        if !self.log_active() {
+            return None;
+        }
+        if let Some(popover) = self.git.log.refs_popover.clone()
+            && popover.rect.contains(x, y)
+        {
+            let hit = popover
+                .hits
+                .iter()
+                .find(|(rect, _)| rect.contains(x, y))
+                .map(|(_, t)| *t)?;
+            let idx = match hit {
+                RefPopoverHit::Row(i) | RefPopoverHit::Copy(i) => i,
+            };
+            let reference = self
+                .log_view()?
+                .commits
+                .iter()
+                .find(|c| c.oid == popover.oid)?
+                .labels()
+                .get(idx)
+                .map(|(r, _)| (*r).clone())?;
+            return self.menu_target_for_ref(&reference);
+        }
+        let reference = match crate::layout::hit(&self.hits.log, x, y)? {
+            LogTarget::RefBadge(row, idx) => {
+                self.set_focus(self.log_focus());
+                self.select_log_row(row);
+                self.log_view()?
+                    .commits
+                    .get(row)?
+                    .labels()
+                    .get(idx)
+                    .map(|(r, _)| (*r).clone())?
+            }
+            LogTarget::CopyRef(idx) => {
+                self.set_focus(self.log_focus());
+                let view = self.log_view()?;
+                view.commits
+                    .get(view.selected?)?
+                    .labels()
+                    .get(idx)
+                    .map(|(r, _)| (*r).clone())?
+            }
+            _ => return None,
+        };
+        self.menu_target_for_ref(&reference)
+    }
+
     /// 右键点在日志的一个提交上：选中它，返回它的提交号。
     pub(in crate::app) fn log_context_target(&mut self, x: f32, y: f32) -> Option<String> {
         if !self.log_active() {
             return None;
         }
-        let (LogTarget::Row(row) | LogTarget::Avatar(row) | LogTarget::Refs(row)) =
-            crate::layout::hit(&self.hits.log, x, y)?
+        let (LogTarget::Row(row)
+        | LogTarget::Dot(row)
+        | LogTarget::Avatar(row)
+        | LogTarget::RefBadge(row, _)
+        | LogTarget::RefsMore(row)) = crate::layout::hit(&self.hits.log, x, y)?
         else {
             return None;
         };
@@ -85,8 +170,11 @@ impl App {
         if !self.log_active() {
             return None;
         }
-        let (LogTarget::Row(row) | LogTarget::Avatar(row) | LogTarget::Refs(row)) =
-            crate::layout::hit(&self.hits.log, x, y)?
+        let (LogTarget::Row(row)
+        | LogTarget::Dot(row)
+        | LogTarget::Avatar(row)
+        | LogTarget::RefBadge(row, _)
+        | LogTarget::RefsMore(row)) = crate::layout::hit(&self.hits.log, x, y)?
         else {
             return None;
         };
@@ -112,6 +200,47 @@ impl App {
         let contiguous = view.marked.is_empty();
         let on_head = oids.iter().all(|oid| view.on_head(oid) != Some(false));
         actions.enabled && same && contiguous && on_head
+    }
+
+    /// 选中的提交 `oids` 能否一起拣选到当前分支：没有别的 Git 操作在进行，日志与提交视图是同一个
+    /// 仓库，都不在当前分支上，也都不是合并提交（合并提交要指定按哪个父提交算，须单个拣选）。
+    pub(in crate::app) fn log_commits_pickable(&self, oids: &[String]) -> bool {
+        let Some(view) = self.log_view() else {
+            return false;
+        };
+        let actions = self.log_commit_actions(oids.first().map_or("", String::as_str), true);
+        let same = self.active_log_root() == self.git.root.as_deref();
+        let plain = oids.iter().all(|oid| {
+            let commit = view.commits.iter().find(|c| c.oid == *oid);
+            commit.is_some_and(|c| c.parents.len() < 2) && view.on_head(oid) != Some(true)
+        });
+        actions.enabled && same && plain
+    }
+
+    /// 把选中的提交 `oids` 一起拣选到当前分支，按从旧到新的顺序应用；冲突时沿用单个提交拣选的
+    /// 继续、中止、跳过。
+    pub(in crate::app) fn cherry_pick_commits(&mut self, oids: Vec<String>) {
+        self.follow_log_root();
+        let Some(view) = self.log_view() else {
+            return;
+        };
+        let row = |oid: &String| view.commits.iter().position(|c| c.oid == *oid);
+        let mut picked: Vec<(usize, String)> = oids
+            .into_iter()
+            .filter_map(|o| Some((row(&o)?, o)))
+            .collect();
+        // 日志里新的提交在前：行号大的更旧，先应用。
+        picked.sort_by_key(|a| std::cmp::Reverse(a.0));
+        let oids: Vec<String> = picked.into_iter().map(|(_, oid)| oid).collect();
+        if oids.is_empty() {
+            return;
+        }
+        let what = t!("git-op-cherry-pick-commits", count = oids.len());
+        self.git_operate(what, move |git, root| {
+            let mut args = vec!["cherry-pick", "--end-of-options"];
+            args.extend(oids.iter().map(String::as_str));
+            git.operate(root, &args)
+        });
     }
 
     /// 提交号是 `oid` 的提交：`in_log` 时在显示着的日志里找，否则在提交视图的提交历史里找。
@@ -209,7 +338,9 @@ impl App {
                 | MenuCommand::LogGoTo
                 | MenuCommand::LogGoToChild
                 | MenuCommand::LogGoToParent
+                | MenuCommand::LogCompareWorktree
                 | MenuCommand::LogCompareRevision
+                | MenuCommand::LogShowRefs
         );
         if !reads && in_log {
             self.follow_log_root();
@@ -247,17 +378,9 @@ impl App {
                     self.run_tag_op(op, name.to_owned());
                 }
             }
-            MenuCommand::LogCherryPick => self.git_operate(
-                t!("git-op-cherry-pick", commit = tag.as_str()),
-                move |git, root| {
-                    let mut args = vec!["cherry-pick"];
-                    if merge {
-                        args.extend(["-m", "1"]);
-                    }
-                    args.extend(["--end-of-options", &oid]);
-                    git.operate(root, &args)
-                },
-            ),
+            MenuCommand::LogCherryPick => {
+                self.confirm_log(LogConfirmed::CherryPick { oid, merge });
+            }
             MenuCommand::LogRevert => self.git_operate(
                 t!("git-op-revert", commit = tag.as_str()),
                 move |git, root| {
@@ -307,7 +430,9 @@ impl App {
                     self.go_to_log_relative(command == MenuCommand::LogGoToParent);
                 }
             }
+            MenuCommand::LogCompareWorktree => self.compare_log_with_worktree(oid),
             MenuCommand::LogCompareRevision => self.open_compare_revision(oid),
+            MenuCommand::LogShowRefs => self.open_log_refs_popover_for_oid(&oid),
             MenuCommand::LogCopyPatch => {
                 let root = match in_log {
                     true => self.active_log_root().map(Path::to_path_buf),
@@ -343,6 +468,18 @@ impl App {
                 t!("git-log-detach-confirm", commit = short(oid)),
                 t!("git-log-detach-confirm-detail").to_owned(),
                 t!("git-log-detach-confirm-button"),
+            ),
+            LogConfirmed::CherryPick { oid, .. } => (
+                t!(
+                    "git-log-cherry-pick-confirm",
+                    commit = short(oid),
+                    branch = branch.as_str()
+                ),
+                t!(
+                    "git-log-cherry-pick-confirm-detail",
+                    branch = branch.as_str()
+                ),
+                t!("git-log-cherry-pick-confirm-button"),
             ),
             LogConfirmed::CheckoutTag(name) => (
                 t!("git-tag-checkout-confirm", name = name.as_str()),
@@ -419,6 +556,20 @@ impl App {
                     t!("git-op-checkout-commit", commit = tag.as_str()),
                     move |git, root| {
                         git.operate(root, &["switch", "--detach", "--end-of-options", &oid])
+                    },
+                );
+            }
+            LogConfirmed::CherryPick { oid, merge } => {
+                let tag = short(&oid).to_owned();
+                self.git_operate(
+                    t!("git-op-cherry-pick", commit = tag.as_str()),
+                    move |git, root| {
+                        let mut args = vec!["cherry-pick"];
+                        if merge {
+                            args.extend(["-m", "1"]);
+                        }
+                        args.extend(["--end-of-options", &oid]);
+                        git.operate(root, &args)
                     },
                 );
             }

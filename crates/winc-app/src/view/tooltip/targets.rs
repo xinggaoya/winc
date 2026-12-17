@@ -11,13 +11,15 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
     use crate::layout::with_key;
     match app.pointer.hover {
         Hover::TerminalHeader(hit) => workspace::search::terminal_tips::header_tip(app, hit),
+        Hover::PluginButton(bar, index) => app.plugin_button_tooltip(bar, index),
         Hover::Start(_) | Hover::PickerRow(_) => workspace::start::recent_tooltip(app),
         Hover::Status(item @ crate::app::StatusItem::Notices) => {
             let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
-            let label = with_key(
-                t!("workspace-tip-missed-notices"),
-                Some(Action::RecentNotices),
-            );
+            let tip = match app.notices.missed() {
+                Some(_) => t!("workspace-tip-missed-notices"),
+                None => t!("workspace-tip-notices"),
+            };
+            let label = with_key(tip, Some(Action::RecentNotices));
             Some((rect, label))
         }
         // 状态栏中被截短的消息：提示全文。
@@ -84,8 +86,12 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
         }
         Hover::Status(item @ crate::app::StatusItem::ReadOnly) => {
             let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
-            let label = with_key(t!("cmd-toggle-read-only"), Some(Action::ToggleReadOnly));
-            Some((rect, label))
+            let tip = match app.editor.active().filter(|d| d.preview_lockable()) {
+                Some(doc) if doc.is_preview_locked() => t!("editor-unlock-preview"),
+                Some(_) => t!("editor-lock-preview"),
+                None => t!("cmd-toggle-read-only"),
+            };
+            Some((rect, with_key(tip, Some(Action::ToggleReadOnly))))
         }
         Hover::Status(item @ crate::app::StatusItem::Update) => {
             let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
@@ -94,6 +100,20 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
         Hover::Status(item @ crate::app::StatusItem::Settings) => {
             let rect = app.hits.status.iter().find(|(_, i)| *i == item)?.0;
             Some((rect, with_key(t!("cmd-settings"), Some(Action::Settings))))
+        }
+        Hover::PickerPart(part @ crate::app::PickerPart::ConfigureShortcut(_)) => {
+            let rect = app.hits.picker_parts.iter().find(|(_, p)| *p == part)?.0;
+            Some((rect, t!("settings-keys-edit").to_owned()))
+        }
+        Hover::PickerPart(part @ crate::app::PickerPart::StarRow(row)) => {
+            let rect = app.hits.picker_parts.iter().find(|(_, p)| *p == part)?.0;
+            let branch = app.git.branches.get(app.picker_branch_at(row)?)?;
+            let tip = if app.is_favorite_branch(branch) {
+                t!("git-branch-unfavorite")
+            } else {
+                t!("git-branch-favorite")
+            };
+            Some((rect, tip.to_owned()))
         }
         // 分支选择器的拉取、推送、获取：写明会做什么（和谁差几个提交、推到哪儿）；不能用时写原因。
         Hover::PickerPart(
@@ -441,13 +461,16 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                 return None;
             }
             let hit = app.hits.tabs.iter().find(|h| h.index == index)?;
+            let doc = app.editor.documents.get(index)?;
+            if close && doc.is_pinned() {
+                return Some((hit.close, t!("workspace-tip-unpin-tab").to_owned()));
+            }
             if close {
                 return Some((
                     hit.close,
                     with_key(t!("workspace-tip-close-tab"), Some(Action::CloseTab)),
                 ));
             }
-            let doc = app.editor.documents.get(index)?;
             let title = doc.name();
             let path = (doc.path.as_deref()).or_else(|| {
                 doc.diff
@@ -469,6 +492,7 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
             let label = match tool {
                 PanelTool::Refresh => t!("workspace-search-tool-refresh"),
                 PanelTool::Clear => t!("workspace-search-tool-clear"),
+                PanelTool::OpenInEditor => t!("workspace-search-tool-open-in-editor"),
                 PanelTool::OpenDialog => {
                     let name = t!("workspace-search-tool-open-dialog");
                     return Some((rect, with_key(name, Some(Action::OpenSearchDialog))));
@@ -484,6 +508,7 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
         }
         Hover::Panel(
             button @ (PanelButton::Expand
+            | PanelButton::History
             | PanelButton::Case
             | PanelButton::Word
             | PanelButton::Regex
@@ -493,6 +518,7 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
             let parts = app.panel_parts();
             let (rect, same) = match button {
                 PanelButton::Expand => (parts.expand, SearchButton::Expand),
+                PanelButton::History => (parts.history, SearchButton::History),
                 PanelButton::Case => (parts.case_toggle, SearchButton::Case),
                 PanelButton::Word => (parts.word_toggle, SearchButton::Word),
                 PanelButton::Regex => (parts.regex_toggle, SearchButton::Regex),
@@ -504,6 +530,13 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
             app.panel_parts().ignored_toggle,
             t!("workspace-search-include-ignored").to_owned(),
         )),
+        Hover::Panel(PanelButton::Mask) => {
+            let label = match app.panels.global.mask_off {
+                true => t!("workspace-search-mask-apply"),
+                false => t!("workspace-search-mask-pause"),
+            };
+            Some((app.panel_parts().mask_toggle, label.to_owned()))
+        }
         Hover::Panel(PanelButton::OpenOnly) => Some((
             app.panel_parts().open_toggle,
             t!("workspace-search-open-only").to_owned(),

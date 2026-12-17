@@ -1,5 +1,7 @@
 //! 侧栏顶上的几何：文件树工具栏、折叠工具、视图切换的分段按钮、红绿灯让出的位置。
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use super::*;
 use winc_i18n::t;
 

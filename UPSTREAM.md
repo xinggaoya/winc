@@ -56,6 +56,9 @@ cargo test --workspace                  # 跑一遍全部测试
 git push origin main                    # 推送
 ```
 
+同步后更新 `crates/winc-version/src/lib.rs` 的 `UPSTREAM_VERSION`（插件清单里的 `winc` 兼容范围按它
+判断），本仓库自己的发布版本号仍记在 `VERSION`。
+
 上游合并进来后若测试不过，多半是下面列出的高发区；逐处对照上游的改动修好再提交。
 
 ### 提交前检查 / Before pushing

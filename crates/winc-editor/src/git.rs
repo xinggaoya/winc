@@ -31,7 +31,9 @@ pub use ignore_rules::{IgnoreFile, add_ignore_rule};
 pub use output::{on_output, output_since, output_snapshot, output_text};
 pub use pending::{FilePatch, PatchLimits, PendingPatch};
 pub use rebase::{RebaseAction, RebaseCommit, RebasePlan, RebaseStep, rebase_todo};
-pub use remote::{CloneProgress, Remote, TagTarget, repository_dir_name, valid_dir_name};
+pub use remote::{
+    CloneProgress, PluginTrees, Remote, TagTarget, repository_dir_name, valid_dir_name,
+};
 pub use sync::{Carried, MINIMUM_VERSION, Outgoing, Synced};
 pub use web::{Forge, WebRepo};
 mod discover;
@@ -40,6 +42,8 @@ pub use discover::{
     scan_repositories,
 };
 mod history;
+mod hosts;
+pub use hosts::{address_host, remote_host, remote_hosts};
 mod identity;
 mod line_counts;
 pub use line_counts::{LineCounts, UntrackedLines};
@@ -283,6 +287,8 @@ pub struct LogQuery {
     /// 只看改过这些路径的提交：相对仓库根目录的路径或通配（`git` 的路径规格），目录包括其中
     /// 的全部文件。与文件历史的 `path` 不同时使用。
     pub paths: Vec<String>,
+    /// 仅沿第一父提交追溯（`--first-parent`），在合并频繁的仓库里只看主线提交。
+    pub first_parent: bool,
 }
 
 impl LogQuery {
@@ -313,6 +319,7 @@ impl LogQuery {
             || self.pin.is_some()
             || self.since_days.is_some()
             || !self.paths.is_empty()
+            || self.first_parent
     }
 }
 

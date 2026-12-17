@@ -86,21 +86,20 @@ impl App {
             // 切回那个工作区时日志还是空的。
             let doc = match &loaded {
                 Loaded::Commits { doc, .. }
+                | Loaded::Pinned { doc, .. }
                 | Loaded::Details { doc, .. }
                 | Loaded::Branches { doc, .. }
                 | Loaded::Compare { doc, .. }
-                | Loaded::CompareRevision { doc, .. }
-                | Loaded::Pinned { doc, .. }
-                | Loaded::MergedLines { doc, .. } => Some(*doc),
+                | Loaded::MergedLines { doc, .. }
+                | Loaded::CompareRevision { doc, .. } => Some(*doc),
                 _ => None,
             };
-            let Some(doc) = doc else {
-                self.apply_log(loaded);
-                continue;
-            };
-            self.with_workspace_document(doc, |app| {
-                app.apply_log(loaded);
-            });
+            match doc {
+                Some(doc) => {
+                    self.with_workspace_document(doc, |app| app.apply_log(loaded));
+                }
+                None => self.apply_log(loaded),
+            }
         }
         self.request_redraw();
     }
@@ -138,11 +137,6 @@ impl App {
                     self.log_batch_applied(doc, first && !other);
                 }
             }
-            Loaded::MergedLines {
-                doc,
-                request,
-                result,
-            } => self.apply_merged_lines(doc, request, result),
             Loaded::Details {
                 doc,
                 oid,
@@ -187,8 +181,17 @@ impl App {
                 if details.error.is_none() {
                     view.remember(details.clone());
                 }
+                // 合并查看的几个提交里有它：记下它改动的文件，取齐了就合并。
+                let merged = self.add_merged_part(doc, &details);
                 // 预取的详情（不属于选中的提交）只写入缓存。
-                let Some(shown) = view.details.as_mut().filter(|d| d.oid == oid) else {
+                let shown = (self.log_document_mut(doc))
+                    .and_then(|d| d.log.as_deref_mut())
+                    .and_then(|view| view.details.as_mut())
+                    .filter(|d| d.oid == oid);
+                let Some(shown) = shown else {
+                    if merged {
+                        self.git.log.waiting = None;
+                    }
                     return;
                 };
                 *shown = details;
@@ -201,8 +204,12 @@ impl App {
                 }
             }
             Loaded::LocalDiff { title, view } => match view {
-                Ok(view) => {
-                    self.editor.show_diff(&title, *view);
+                Ok(mut view) => {
+                    let editable = self.bind_diff_worktree_path(&mut view);
+                    let index = self.editor.show_diff(&title, *view);
+                    if editable {
+                        self.sync_diff_source(index);
+                    }
                     self.set_focus(Focus::Editor);
                     self.relayout();
                 }
@@ -251,6 +258,11 @@ impl App {
                     }
                 }
             }
+            Loaded::MergedLines {
+                doc,
+                request,
+                result,
+            } => self.apply_merged_lines(doc, request, result),
             Loaded::CompareRevision {
                 doc,
                 request,
@@ -296,15 +308,19 @@ impl App {
                     };
                     // 标题栏上方写明是哪个提交；侧栏仍是工作区的改动，不换成这个提交的文件。
                     view.banner = Some(winc_editor::diff_view::DiffBanner {
-                        version: source.version.clone(),
+                        version: source.version(file),
                         subject: source.subject.clone(),
                         detail: source.detail.clone(),
                     });
+                    let editable = self.bind_diff_worktree_path(&mut view);
                     // 上一个文件的三栏审阅先交还差异，标签才能按差异标签复用。
                     self.end_merge_review();
                     let index = self
                         .editor
                         .show_diff_in(self.git.log.preview, &title, *view, None);
+                    if editable {
+                        self.sync_diff_source(index);
+                    }
                     let id = self.editor.documents[index].id;
                     self.git.log.preview = Some(id);
                     // 合并提交里两个父提交都改过的文件：放得下时改为三栏审阅。
@@ -323,6 +339,16 @@ impl App {
                     self.flash(e);
                 }
             },
+        }
+    }
+
+    /// 若差异右侧指向工作区文件，规范化其路径并返回 `true`（可编辑）。
+    fn bind_diff_worktree_path(&self, view: &mut DiffView) -> bool {
+        if let Some(path) = view.new.path.as_deref() {
+            view.new.path = Some(self.editor.document_path(path));
+            true
+        } else {
+            false
         }
     }
 

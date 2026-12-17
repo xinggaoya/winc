@@ -174,7 +174,7 @@ fn a_disk_reread_reaches_the_document_of_a_background_workspace() {
         .rereads
         .results
         .0
-        .send((id, ticket, DiskBack::Checked(metadata)))
+        .send((id, ticket, DiskBack::Checked(metadata.ok_or(false))))
         .expect("送回检查结果");
     app.poll_rereads();
 

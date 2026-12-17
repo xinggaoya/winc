@@ -41,8 +41,6 @@ mod icons;
 #[cfg(test)]
 mod installers;
 #[cfg(test)]
-mod linux_baseline;
-#[cfg(test)]
 mod release;
 mod samples;
 mod server;

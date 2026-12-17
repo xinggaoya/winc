@@ -105,9 +105,19 @@ impl App {
                 self.config.tab_width.unwrap_or(self.editor.tab_width) as f32,
                 Config::TAB_WIDTH_RANGE,
             ),
+            Setting::MaxTabs => (
+                self.config.max_tabs.unwrap_or(0) as f32,
+                Config::MAX_TABS_RANGE,
+            ),
             Setting::GitScanDepth => (
                 self.repository_scan_depth() as f32,
                 Config::REPOSITORY_SCAN_DEPTH_RANGE,
+            ),
+            Setting::LspInitializeTimeout => (
+                self.config
+                    .lsp_initialize_timeout
+                    .unwrap_or(Config::LSP_INITIALIZE_TIMEOUT) as f32,
+                Config::LSP_INITIALIZE_TIMEOUT_RANGE,
             ),
             Setting::AiTimeout => (
                 self.config.ai_timeout.unwrap_or(Config::AI_TIMEOUT) as f32,
@@ -118,6 +128,7 @@ impl App {
 
         let text = match setting {
             Setting::EditorLineHeight => line_height_text(value),
+            Setting::MaxTabs if value == 0.0 => t!("settings-max-tabs-unlimited").to_owned(),
             _ => format!("{value:.0}"),
         };
         (text, value <= *range.start(), value >= *range.end())
@@ -187,7 +198,14 @@ impl App {
                 let next = step(current as f32, up, Config::TAB_WIDTH_RANGE) as usize;
                 self.config.tab_width = Some(next);
                 self.editor.tab_width = next;
+                self.editor
+                    .set_indent_defaults(self.config.insert_spaces, self.config.tab_width);
+                self.refresh_language_defaults();
                 self.ensure_caret_visible();
+            }
+            Setting::MaxTabs => {
+                let current = self.config.max_tabs.unwrap_or(0) as f32;
+                self.config.max_tabs = Some(step(current, up, Config::MAX_TABS_RANGE) as usize);
             }
             // 加深后查找新增的层；减少层数不移除已列出的仓库。
             Setting::GitScanDepth => {
@@ -196,15 +214,23 @@ impl App {
                 self.config.repository_scan_depth = Some(next);
                 self.git_scan_repositories();
             }
+            Setting::LspInitializeTimeout => {
+                self.config.lsp_initialize_timeout = Some(step_u64(
+                    self.config
+                        .lsp_initialize_timeout
+                        .unwrap_or(Config::LSP_INITIALIZE_TIMEOUT),
+                    5,
+                    Config::LSP_INITIALIZE_TIMEOUT_RANGE,
+                    up,
+                ));
+            }
             Setting::AiTimeout => {
-                let current = self.config.ai_timeout.unwrap_or(Config::AI_TIMEOUT);
-                let next = match up {
-                    true => current + AI_TIMEOUT_STEP,
-                    false => current.saturating_sub(AI_TIMEOUT_STEP),
-                };
-                let range = Config::AI_TIMEOUT_RANGE;
-                let next = (next as f32).clamp(*range.start(), *range.end()) as u64;
-                self.config.ai_timeout = Some(next);
+                self.config.ai_timeout = Some(step_u64(
+                    self.config.ai_timeout.unwrap_or(Config::AI_TIMEOUT),
+                    AI_TIMEOUT_STEP,
+                    Config::AI_TIMEOUT_RANGE,
+                    up,
+                ));
             }
             _ => return,
         }
@@ -212,4 +238,13 @@ impl App {
         self.save_config();
         self.request_redraw();
     }
+}
+
+fn step_u64(current: u64, step: u64, range: std::ops::RangeInclusive<f32>, up: bool) -> u64 {
+    let next = if up {
+        current + step
+    } else {
+        current.saturating_sub(step)
+    };
+    (next as f32).clamp(*range.start(), *range.end()) as u64
 }

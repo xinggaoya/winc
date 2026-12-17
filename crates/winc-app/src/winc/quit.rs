@@ -179,14 +179,14 @@ impl Winc {
         let Some(path) = self.template.as_ref().and_then(|t| t.state_path.clone()) else {
             return;
         };
-        let active = self.active_key();
+        let active = self.active_editor_key();
         let current = self.windows.iter().find(|slot| Some(slot.key) == active);
         let reopen = current.is_none_or(|slot| slot.app.config.restore_folder != Some(false));
         let standalone = current
             .filter(|_| reopen)
             .and_then(|slot| slot.app.standalone_session());
         let others: Vec<WorkspaceSet> = (self.windows.iter())
-            .filter(|slot| reopen && Some(slot.key) != active)
+            .filter(|slot| reopen && !slot.app.is_settings_window() && Some(slot.key) != active)
             .map(|slot| slot.app.workspace_set())
             .filter(|set| !set.folders.is_empty())
             .collect();
@@ -197,5 +197,64 @@ impl Winc {
         if let Err(e) = result {
             eprintln!("winc: 无法记下开着的窗口：{e}");
         }
+    }
+
+    /// 运行期间记下开着的窗口：各窗口的工作区或当前窗口变了时写入状态文件，进程被结束或关机
+    /// 后下次启动仍打开它们。当前窗口的工作区记入 `State::workspaces`，其余窗口的记入
+    /// `State::others`。
+    ///
+    /// 每个事件处理完都调用，没变时不分配内存；写入在后台进行，退出时仍由
+    /// [`Self::remember_windows`] 记下最终的现场。
+    pub(super) fn record_windows(&mut self) {
+        let stored = self.template.as_ref().and_then(|t| t.state_path.as_ref());
+        if stored.is_none() || self.quitting.is_some() || self.left_screen {
+            return;
+        }
+        let active = self.active_editor_key();
+        let Some(current) = self.windows.iter().find(|slot| Some(slot.key) == active) else {
+            return;
+        };
+        let reopen = current.app.config.restore_folder != Some(false);
+        let mut open: Vec<(bool, WorkspaceSet)> = (self.windows.iter())
+            .filter(|slot| reopen && !slot.app.is_settings_window() && !slot.app.window.hidden)
+            .map(|slot| (Some(slot.key) == active, slot.app.workspace_set()))
+            .filter(|(_, set)| !set.folders.is_empty())
+            .collect();
+        open.sort_by_key(|(front, _)| !*front);
+        let sets: Vec<WorkspaceSet> = open.iter().map(|(_, set)| set.clone()).collect();
+        if sets == self.recorded_windows {
+            return;
+        }
+        self.recorded_windows.clone_from(&sets);
+        for slot in &mut self.windows {
+            if !slot.app.window.hidden {
+                slot.app.persist_window_frame();
+            }
+        }
+        let Some(app) = active.and_then(|key| self.by_key(key)) else {
+            return;
+        };
+        let head = app.session_key();
+        let front = open
+            .first()
+            .filter(|(is_current, _)| *is_current)
+            .map(|(_, set)| set.clone())
+            .unwrap_or_default();
+        let others: Vec<WorkspaceSet> = open
+            .into_iter()
+            .filter(|(is_current, _)| !*is_current)
+            .map(|(_, set)| set)
+            .collect();
+        app.update_state(move |state| {
+            state.workspaces = if reopen {
+                front
+            } else {
+                WorkspaceSet::default()
+            };
+            if reopen && let Some(root) = head {
+                state.last = Some(root);
+            }
+            state.others = others;
+        });
     }
 }
