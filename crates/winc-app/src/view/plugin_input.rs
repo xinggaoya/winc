@@ -8,8 +8,8 @@ use super::*;
 use crate::app::plugins::dialogs::DialogFooterAction;
 use crate::app::plugins::inputs::{PluginFieldKind, PluginInputMode};
 use crate::app::plugins::requires::missing_text;
-use crate::layout::{PluginInputLayout, PluginInputPart};
-use crate::theme::{SETTINGS_SWITCH_H, SETTINGS_SWITCH_W};
+use winc_layout::{PluginInputLayout, PluginInputPart};
+use winc_theme::{SETTINGS_SWITCH_H, SETTINGS_SWITCH_W};
 
 /// 控件外环与键盘焦点细线向字段视口外侧扩出的裁剪余量（逻辑像素）。
 const FIELD_RING_OUTSET: f32 = 4.0;
@@ -28,10 +28,22 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let ui_size = app.fonts.ui;
     let layout = app.plugin_input_layout_with(|text| frame.measure(Font::ui(ui_size), text));
     let p = &*app.palette;
-    let covered = frame.covered(layout.card, RADIUS_CARD);
-    frame.rect_except(app.layout.window, 0.0, p.scrim, covered);
-    draw_card_frame(frame, p, layout.card, RADIUS_CARD);
-    draw_card(app, frame, &layout);
+    let card = layout.card;
+    match app.motion.plugin_card.motion {
+        Some((true, clock)) => {
+            let fade = dialog_curve(true, clock).0;
+            frame.rect(app.layout.window, p.scrim.alpha(p.scrim.a * fade));
+        }
+        _ => {
+            let covered = frame.covered(card, RADIUS_CARD);
+            frame.rect_except(app.layout.window, 0.0, p.scrim, covered);
+        }
+    }
+    let origin = (card.x + card.w / 2.0, card.y + card.h / 2.0);
+    draw_pop_in(app, frame, Card::Plugin, (card, origin), |app, frame| {
+        draw_card_frame(frame, &app.palette, card, RADIUS_CARD);
+        draw_card(app, frame, &layout);
+    });
 }
 
 fn draw_card(app: &mut App, frame: &mut Frame<'_>, layout: &PluginInputLayout) {
@@ -44,6 +56,7 @@ fn draw_card(app: &mut App, frame: &mut Frame<'_>, layout: &PluginInputLayout) {
     let subtitle = dialog.plugin_name.clone();
     let hover = dialog.hover;
     let focus = dialog.focus;
+    let keyboard = dialog.keyboard;
     let remember = dialog.remember;
     let chosen = matches!(dialog.mode, PluginInputMode::Choose(_)).then(|| dialog.chosen_state());
     let choose_description = dialog.choose_description();
@@ -197,7 +210,7 @@ fn draw_card(app: &mut App, frame: &mut Frame<'_>, layout: &PluginInputLayout) {
         );
     }
     if layout.max_scroll > 0.0 && viewport.h > 0.0 {
-        let thumb = crate::layout::settings_thumb(viewport, scroll, layout.max_scroll);
+        let thumb = winc_layout::settings_thumb(viewport, scroll, layout.max_scroll);
         let look = app.scrollbar_look(ScrollArea::PluginInput, 0, scroll, thumb.map(|_| viewport));
         if let Some(thumb) = thumb
             && look.opacity > 0.0
@@ -357,7 +370,7 @@ fn draw_card(app: &mut App, frame: &mut Frame<'_>, layout: &PluginInputLayout) {
                 }
                 (Some((false, _, InputType::Flags)), Some(row)) => {
                     let at = dialog_option(app, index);
-                    let option = crate::layout::plugin_input_option(row.control, at);
+                    let option = winc_layout::plugin_input_option(row.control, at);
                     let ring =
                         Rect::new(option.x - 1.0, option.y + option.h / 2.0 - 7.0, 14.0, 14.0);
                     (Some(ring), field_clip, 5.0)
@@ -393,7 +406,7 @@ fn draw_card(app: &mut App, frame: &mut Frame<'_>, layout: &PluginInputLayout) {
         ),
         PluginInputPart::Close => (None, card, RADIUS_ROW + 2.0),
     };
-    if let Some(rect) = ring {
+    if keyboard && let Some(rect) = ring {
         super::dialog::focus_outline(frame, rect.inset(-2.0, -2.0), radius, p.accent, clip);
     }
 }
@@ -438,7 +451,7 @@ fn draw_field_row(
     app: &mut App,
     frame: &mut Frame<'_>,
     index: usize,
-    row: &crate::layout::PluginInputRowLayout,
+    row: &winc_layout::PluginInputRowLayout,
     clip: Rect,
     hover: Option<PluginInputPart>,
     focus: PluginInputPart,
@@ -534,7 +547,7 @@ fn draw_field_row(
                 }
                 InputType::Flags => {
                     for (i, (label, on)) in flags.iter().enumerate() {
-                        let option = crate::layout::plugin_input_option(row.control, i);
+                        let option = winc_layout::plugin_input_option(row.control, i);
                         let text =
                             ellipsize(frame, label, app.fonts.ui, (option.w - 20.0).max(0.0));
                         draw_check_option(app, frame, option, &text, *on);
@@ -567,14 +580,14 @@ fn draw_field_row(
                     if let Some(mut dialog) = app.overlays.plugin_input.take() {
                         let caret = if let Some(field) = dialog.fields.get_mut(index) {
                             if multiline {
-                                let wrap = super::fields::wrap_area_field(
+                                let wrap = super::fields::wrap_ui_area(
                                     app,
                                     frame,
                                     area.w,
                                     &mut field.text,
                                     focused,
                                 );
-                                super::fields::draw_area_field(
+                                super::fields::draw_ui_area(
                                     app,
                                     frame,
                                     area,

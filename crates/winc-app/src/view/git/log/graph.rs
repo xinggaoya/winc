@@ -155,7 +155,7 @@ pub(in crate::view::git) fn draw_graph_row(
     let faded = |l: u32| line.is_some_and(|f| f != l);
     let row_bg = band.map_or(style.bg, |band| crate::view::controls::over(style.bg, band));
     let color = |c: u8, l: u32| {
-        let ink = lane_color(p, c);
+        let ink = p.git_lane(c);
         if faded(l) {
             crate::view::controls::over(row_bg, ink.alpha(ink.a * GRAPH_FADED))
         } else {

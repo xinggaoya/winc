@@ -19,6 +19,7 @@ pub(super) mod folding;
 pub(super) mod format;
 pub(crate) mod hex;
 pub(super) mod hint;
+mod html_copy;
 pub(crate) mod http;
 pub(crate) mod links;
 pub(super) mod navigation;
@@ -43,8 +44,12 @@ pub(crate) struct EditorCaches {
     pub(in crate::app) max_scroll_x: Option<(editor::editing::MaxScrollKey, f32)>,
     /// 各行的显示宽度，供 [`App::text_max_scroll_x`] 复用。
     pub(in crate::app) line_widths: editor::editing::LineWidths,
-    /// 滚动条上标出的光标所在词的缓存。
-    pub(crate) ruler_cache: Option<crate::view::RulerCache>,
+    /// 滚动条上标出的选中文字的缓存（按窗格分存）。
+    pub(crate) ruler_cache:
+        std::collections::HashMap<winc_editor::panes::PaneId, crate::view::RulerCache>,
+    /// 光标所在的词在文件中是否不止出现一次（按窗格分存）。
+    pub(crate) word_cache:
+        std::collections::HashMap<winc_editor::panes::PaneId, crate::view::WordCache>,
     /// 高亮状态是否尚未推算到可见区域，或括号对尚未分析完；为真时需要再绘制一帧。
     pub highlight_pending: bool,
     /// 光标旁括号的配对结果缓存（按窗格分存）。
@@ -77,9 +82,7 @@ pub enum PromptKind {
     /// 储藏改动的说明（可为空）。
     Stash,
     /// 储藏这些文件的更改时输入说明。
-    StashFiles(Vec<PathBuf>),
-    /// 新 Git 标签的名称；`at` 为标签指向的提交（完整的提交号）。
-    NewTag { at: String },
+    StashFiles { root: PathBuf, paths: Vec<PathBuf> },
     /// 分支的新名称；`old` 为当前名称。
     RenameBranch { old: String },
     /// 新建自定义变更列表的名称；`move_paths` 非空时创建后立即将这些文件移入新列表。
@@ -106,8 +109,7 @@ impl PromptKind {
         matches!(
             self,
             Self::Stash
-                | Self::StashFiles(_)
-                | Self::NewTag { .. }
+                | Self::StashFiles { .. }
                 | Self::RenameBranch { .. }
                 | Self::NewChangelist { .. }
                 | Self::RenameChangelist { .. }

@@ -83,7 +83,8 @@ impl State {
         let plugin_sources = read_plugin_sources(root);
         let plugin_trees = read_plugin_trees(root, &plugin_sources);
         let plugin_updates = read_plugin_updates(root);
-        let plugin_inputs = read_plugin_inputs(root);
+        let plugin_inputs = read_plugin_inputs(root, "pluginInputs");
+        let plugin_settings = read_plugin_inputs(root, "pluginSettings");
 
         // 指纹是 64 位，存成十六进制字符串：JSON 的数字按 f64 读，精度不够，装不下。
         let trusted_repos = root
@@ -130,7 +131,15 @@ impl State {
                 .get("communityPluginsAllowed")
                 .and_then(Json::as_bool)
                 .unwrap_or(false),
+            language_plugins: root
+                .get("languagePlugins")
+                .and_then(Json::as_array)
+                .map(|ids| (ids.iter().filter_map(Json::as_str).map(str::to_owned)).collect()),
             plugin_inputs,
+            plugin_settings,
+            file_pages_off: read_file_pages_off(root),
+            file_page_defaults: file_pages::defaults(root, "filePageDefaults"),
+            preview_defaults: file_pages::defaults(root, "previewDefaults"),
             trusted_repos,
             remote_keys,
             vim_marks,
@@ -217,6 +226,7 @@ impl State {
             .take(MAX_COMMIT_MESSAGES)
             .map(str::to_owned)
             .collect();
+        state.search_panel_right = root.get("searchPanelRight").and_then(Json::as_bool);
         state.commit_check_todo = root.get("commitCheckTodo").and_then(Json::as_bool) == Some(true);
         state.commit_reformat = root.get("commitReformat").and_then(Json::as_bool) == Some(true);
         state.commit_fix = root.get("commitFix").and_then(Json::as_bool) == Some(true);
@@ -224,8 +234,11 @@ impl State {
             .get("pdfThumbnailsHidden")
             .and_then(Json::as_bool)
             .unwrap_or(false);
+        state.pdf_original_colors =
+            root.get("pdfOriginalColors").and_then(Json::as_bool) == Some(true);
         state.markdown_toc_pinned =
             root.get("markdownTocPinned").and_then(Json::as_bool) == Some(true);
+        state.markdown_toc_width = widths::read(root, "markdownTocWidth");
         state.markdown_code_nowrap =
             root.get("markdownCodeNowrap").and_then(Json::as_bool) == Some(true);
         state.vim_keys_noticed = root.get("vimKeysNoticed").and_then(Json::as_bool) == Some(true);
@@ -240,10 +253,10 @@ impl State {
             .get("stayOutsideApplications")
             .and_then(Json::as_bool)
             .unwrap_or(false);
-        state.panel_width = root
-            .get("panelWidth")
-            .and_then(Json::as_number)
-            .map(|width| width as f32);
+        state.panel_width = widths::read(root, "panelWidth");
+        state.plugin_panel_width = widths::read(root, "pluginPanelWidth");
+        state.section_heights = sections::read_heights(root.get("sectionHeights"));
+        state.panel_sizes = PanelSizes::read(root);
         state.window = root
             .get("window")
             .and_then(Json::as_object)
@@ -252,6 +265,10 @@ impl State {
             .get("settingsWindow")
             .and_then(Json::as_object)
             .and_then(window_frame);
+        state.settings_view = root
+            .get("settingsView")
+            .and_then(Json::as_object)
+            .and_then(settings_view);
         state.setup_pending = root.get("setupPending").and_then(Json::as_bool) == Some(true);
         state.version = root
             .get("version")

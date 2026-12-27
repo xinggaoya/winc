@@ -165,24 +165,7 @@ impl App {
     }
 }
 
-/// 「面板」页中一行是哪个按钮。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PanelRowButton {
-    /// 上移。
-    Up(Panel),
-    /// 下移。
-    Down(Panel),
-    /// 移到另一栏。
-    Side(Panel),
-    /// 隐藏或显示。
-    Hide(Panel),
-    /// 把藏着的面板放回某一栏。
-    Show(Panel, Column),
-    /// 右栏的宽度减一档。
-    WidthDown,
-    /// 右栏的宽度加一档。
-    WidthUp,
-}
+pub(crate) use crate::layout::PanelRowButton;
 
 /// 行尾按钮的位置；按钮不存在时返回空矩形。
 pub(crate) fn panel_button_rect(layout: &PanelsLayout, button: &PanelRowButton) -> Rect {

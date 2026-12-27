@@ -8,6 +8,14 @@ use crate::app::settings::panels::PanelDrag;
 impl App {
     /// 记录鼠标所在的 Markdown 预览代码块和图片。
     pub(in crate::app) fn track_code_hover(&mut self, x: f32, y: f32) {
+        if matches!(self.pointer.drag, Drag::MarkdownTocDivider { .. }) {
+            if self.preview.markdown.code_hover.take().is_some()
+                | self.preview.markdown.image_hover.take().is_some()
+            {
+                self.request_redraw();
+            }
+            return;
+        }
         let code = (self.hits.markdown_codes.iter()).position(|r| r.contains(x, y));
         if code != self.preview.markdown.code_hover {
             self.preview.markdown.code_hover = code;
@@ -30,6 +38,7 @@ impl App {
         let prev_hover = self.pointer.hover;
         self.follow_pointer(x, y);
         if moved {
+            self.select_hovered_place();
             self.restart_blame_hover(prev_hover != self.pointer.hover);
         }
     }
@@ -60,7 +69,9 @@ impl App {
             }
         }
         // 完整引用弹窗的悬停行与复制按钮随指针变化重绘；指针位于弹窗内时不穿透到下方列表行。
-        if let Some(popover) = &self.git.log.refs_popover {
+        if let Some(popover) = &self.git.log.refs_popover
+            && !self.covered_by_overlay(x, y)
+        {
             let hit_at = |px, py| {
                 popover
                     .hits
@@ -103,6 +114,12 @@ impl App {
             return;
         }
         // 对话框和设置浮层覆盖整个窗口：下方的按钮和文件树不响应悬停，只判断浮层内的各部分。
+        if self.overlays.project_icon_dialog.is_some() {
+            self.set_hover(Hover::None);
+            self.update_cursor_icon();
+            self.request_redraw();
+            return;
+        }
         if self.overlays.plugin_input.is_some() {
             self.hover_plugin_input(x, y);
             if self.pointer.drag == Drag::Field
@@ -151,7 +168,6 @@ impl App {
             };
             if let Some(hover) = hover {
                 self.set_settings_pointer(None, hover);
-                self.update_cursor_icon();
             } else {
                 self.update_settings_pointer(x, y);
             }
@@ -196,7 +212,11 @@ impl App {
         self.update_cursor_icon();
 
         self.end_stale_text_drag();
+        if (x, y) != (old_x, old_y) {
+            self.hover_canvas();
+        }
         match self.pointer.drag {
+            Drag::PageCanvas => self.canvas_drag(),
             Drag::SearchDialog { grab } => self.move_search_dialog(x, y, grab),
             Drag::SearchDialogEdge { edge, from, rect } => {
                 self.resize_search_dialog((x, y), edge, (from, rect));
@@ -205,6 +225,11 @@ impl App {
             Drag::TerminalSelect | Drag::TerminalMouse(_) => self.terminal_mouse_drag(x, y),
             Drag::None if self.terminal_group_focused_at(x, y) => self.terminal_mouse_hover(x, y),
             Drag::Select { by_word, origin } => self.drag_select(x, y, by_word, origin),
+            Drag::SelectSwitch {
+                origin,
+                units,
+                columns,
+            } => self.drag_select_switch(x, y, (origin, units), columns),
             Drag::SelectLine { line } => self.drag_select_line(x, y, line),
             Drag::Columns { anchor } => self.drag_columns(x, y, anchor),
             Drag::ColumnClick { origin, anchor } => {
@@ -214,12 +239,21 @@ impl App {
                     self.drag_columns(x, y, anchor);
                 }
             }
-            Drag::AddSelect { origin } => self.drag_add_selection(x, y, origin),
+            Drag::AddSelect { unit, origin } => {
+                self.drag_add_selection(x, y, unit, origin);
+            }
             Drag::MoveText { press, at, .. } => self.drag_text(x, y, press, at),
             Drag::DiffSelect { unit, origin, add } => {
                 self.drag_diff_select(x, y, unit, origin, add);
             }
             Drag::DiffColumns { anchor } => self.drag_diff_columns(x, y, anchor),
+            Drag::DiffColumnClick { origin, anchor } => {
+                let slop = self.repeat_slop();
+                if (x - origin.0).abs() >= slop || (y - origin.1).abs() >= slop {
+                    self.pointer.drag = Drag::DiffColumns { anchor };
+                    self.drag_diff_columns(x, y, anchor);
+                }
+            }
             Drag::DiffSelectRead { side, unit, origin } => {
                 self.drag_diff_select_read(x, y, side, unit, origin);
             }
@@ -233,6 +267,9 @@ impl App {
                 self.panels.layout.right_width = width.clamp(MIN_PANEL_WIDTH, max);
                 self.relayout();
                 self.request_redraw();
+            }
+            Drag::MergeSelectSide { side, unit, origin } => {
+                self.drag_merge_side(side, unit, origin, x, y);
             }
             Drag::Splitter {
                 start_x,
@@ -274,6 +311,9 @@ impl App {
                     self.request_redraw();
                 }
             }
+            Drag::SectionDivider { index, start, size } => {
+                self.drag_section_divider(index, (start, size), y);
+            }
             Drag::CommitDrawerDivider {
                 drawer,
                 start,
@@ -292,6 +332,7 @@ impl App {
                 self.request_redraw();
             }
             Drag::GitPanelDivider { start, size } => self.drag_git_panel(size - (y - start)),
+            Drag::DebugSplitter(index) => self.drag_debug_splitter(index, x, y),
             Drag::TerminalDivider { dock, start, size } => {
                 // 向上（面板在右侧时向左）拖动使面板变大；按排版允许的范围限制后再记录，
                 // 使记录的尺寸等于绘制的尺寸。拖过编辑区最小尺寸的一半时吸附为最大化，往回拖
@@ -339,6 +380,10 @@ impl App {
                 self.set_terminal_maximized(dock, snap);
                 self.relayout();
                 self.request_redraw();
+            }
+            Drag::PluginPanelDivider { start, size } => self.drag_plugin_panel(size - (x - start)),
+            Drag::MarkdownTocDivider { start, size } => {
+                self.drag_markdown_toc(size + (x - start));
             }
             Drag::PaneDivider { index } => self.drag_pane_divider(index, (x, y)),
             Drag::TerminalSplit { index } => self.drag_terminal_split(index, (x, y)),
@@ -523,9 +568,36 @@ impl App {
                 self.request_redraw();
             }
             Drag::Scrollbar {
+                bar: Scrollbar::Debug(pane),
+                grab,
+            } => {
+                let list = self.debug_parts().list(pane);
+                let (max, content) = (self.debug_max_scroll(pane), self.debug_content(pane));
+                if let Some(thumb) = scrollbar_thumb(list, 0.0, content) {
+                    let scroll = scroll_for_thumb(list.y, list.h, thumb.h, y, grab, max);
+                    self.set_debug_scroll(pane, scroll);
+                }
+                self.request_redraw();
+            }
+            Drag::Scrollbar {
+                bar: Scrollbar::Problems,
+                grab,
+            } => {
+                let list = self.problems_list();
+                let max = self.problems_max_scroll();
+                if let Some(thumb) = scrollbar_thumb(list, 0.0, max + list.h) {
+                    self.lsp.panel.scroll = scroll_for_thumb(list.y, list.h, thumb.h, y, grab, max);
+                }
+                self.request_redraw();
+            }
+            Drag::Scrollbar {
                 bar: Scrollbar::Terminal,
                 grab,
             } => self.drag_terminal_scrollbar(y, grab),
+            Drag::Scrollbar {
+                bar: bar @ Scrollbar::Page(_),
+                grab,
+            } => self.drag_page_bar(bar, y, grab),
             Drag::Scrollbar {
                 bar: Scrollbar::Markdown,
                 grab,
@@ -614,6 +686,12 @@ impl App {
                     && let Some(doc) = self.editor.active_mut()
                 {
                     doc.scroll_x = scroll_for_thumb(track.x, track.w, thumb.w, x, grab, bars.max);
+                } else if let Some((track, scroll_x, max_x)) = self.merge_side_hscroll(side)
+                    && let Some(thumb) = hscrollbar_thumb(track, scroll_x, track.w + max_x)
+                    && let Some(panes) = self.git.merge.panes.as_mut()
+                {
+                    panes.scroll_x[side] =
+                        scroll_for_thumb(track.x, track.w, thumb.w, x, grab, max_x);
                 }
                 self.request_redraw();
             }
@@ -628,6 +706,13 @@ impl App {
             Drag::MarkdownText => self.drag_markdown(x, y),
             Drag::MarkdownBlock => self.drag_markdown_block(x, y),
             Drag::ImageResize => self.drag_image_resize(x),
+            Drag::PageSlider { doc, rect, high } => self.drag_page_slider(doc, rect, high, false),
+            Drag::PageScrub { doc, rect } => self.scrub_page(doc, rect, x),
+            Drag::PageText { doc, code } => {
+                if (x, y) != (old_x, old_y) || self.pointer.drag_scrolled_at.is_some() {
+                    self.drag_page_text(doc, code);
+                }
+            }
             Drag::TableCells => self.drag_table(x, y),
             Drag::Field => {
                 if let Some(field) = self.focused_field() {
@@ -654,10 +739,13 @@ impl App {
         }
     }
 
-    /// 拖动结果列表 `bar`（选择面板或「在文件中查找」）的滑块，选中项不变。
     /// 更新指针下方的设置控件，以及其悬停提示和光标形状。
     pub(in crate::app) fn update_settings_pointer(&mut self, x: f32, y: f32) {
         if self.overlays.has_dialog() || self.modal_open() {
+            return;
+        }
+        if let Some(direction) = self.resize_edge_at(x, y) {
+            self.set_settings_pointer(None, Hover::ResizeEdge(direction));
             return;
         }
         // 独立设置窗口中，指针在自绘的窗口按钮上时悬停于按钮，不指向下方的设置控件。
@@ -665,7 +753,6 @@ impl App {
             && let Some(control) = self.window_control_at(x, y)
         {
             self.set_settings_pointer(None, Hover::WindowControl(control));
-            self.set_settings_cursor(None);
             return;
         }
         let part = self.settings_part_at(x, y);
@@ -676,7 +763,6 @@ impl App {
             _ => Hover::None,
         };
         self.set_settings_pointer(part, hover);
-        self.set_settings_cursor(part);
     }
 
     fn set_settings_pointer(&mut self, part: Option<SettingsPart>, hover: Hover) {
@@ -685,6 +771,11 @@ impl App {
             self.request_redraw();
         }
         self.set_hover(hover);
+        if let Hover::ResizeEdge(direction) = hover {
+            self.set_cursor_icon(resize_cursor(direction));
+        } else {
+            self.set_settings_cursor(part);
+        }
     }
 
     fn drag_list_scrollbar(&mut self, bar: Scrollbar, y: f32, grab: f32) {
@@ -697,13 +788,57 @@ impl App {
         let scroll = scroll_for_thumb(list.y, list.h, thumb.h, y, grab, content - list.h);
         match bar {
             // 位置浮窗只显示完整的行（见 `step_places`）。
-            Scrollbar::Picker if self.overlays.picker.places.is_some() => {
+            Scrollbar::Picker if self.overlays.picker.places().is_some() => {
                 self.overlays.picker.scroll = (scroll / PICKER_ROW).round() * PICKER_ROW;
             }
             Scrollbar::Picker => self.overlays.picker.scroll = scroll,
             _ => self.search_dialog.scroll = scroll,
         }
         self.request_redraw();
+    }
+
+    /// 处理无修饰键的单击拖选：`⇧⌥` 按下时从按下处框选一列，松开时回到从按下处开始的普通选区。
+    /// IDEA 方案中只按 `⌥` 也框选一列。
+    ///
+    /// `press` 是按下处的字符偏移和（行，显示列），`columns` 为当前是否处于列选择。
+    fn drag_select_switch(
+        &mut self,
+        x: f32,
+        y: f32,
+        press: (usize, (usize, usize)),
+        columns: bool,
+    ) {
+        let (origin, units) = press;
+        let held = self.pointer.modifiers.alt_key()
+            && (self.pointer.modifiers.shift_key() || Self::alt_drag_selects_columns());
+        if held != columns {
+            self.pointer.drag = Drag::SelectSwitch {
+                origin,
+                units,
+                columns: held,
+            };
+            if let Some(doc) = self.editor.active_mut() {
+                if held {
+                    doc.record_cursors();
+                } else {
+                    // 去掉列选择产生的其余光标，只留下主选区。
+                    doc.set_selections(vec![doc.selection], 0);
+                }
+            }
+        }
+        if held {
+            self.drag_columns(x, y, units);
+        } else {
+            self.drag_select(x, y, false, (origin, origin));
+        }
+    }
+
+    /// 修饰键变化时，无修饰键的单击拖选按新的修饰键状态在普通选区与列选择之间切换。
+    pub(in crate::app) fn text_drag_modifiers_changed(&mut self) {
+        if matches!(self.pointer.drag, Drag::SelectSwitch { .. }) {
+            let (x, y) = self.pointer.mouse;
+            self.on_mouse_move(x, y);
+        }
     }
 
     /// 处理拖选：鼠标拖到编辑区上下边缘之外时自动滚动。
@@ -805,7 +940,7 @@ impl App {
     }
 
     /// 开始编辑区中的文本拖动 `drag`，记下当前文档及其版本号。
-    pub(super) fn start_text_drag(&mut self, drag: Drag) {
+    pub(in crate::app) fn start_text_drag(&mut self, drag: Drag) {
         self.pointer.drag = drag;
         self.pointer.text_drag_doc = self.editor.active().map(|d| (d.id, d.revision));
     }
@@ -833,6 +968,9 @@ impl App {
     /// 是否需要逐帧自动滚动：正在拖选、列选择或拖动文字，鼠标位于编辑区边缘之外，且该方向仍可
     /// 滚动；拖动预览中的块时见 [`App::markdown_drag_autoscrolling`]。
     pub(in crate::app) fn drag_autoscrolling(&self) -> bool {
+        if matches!(self.pointer.drag, Drag::PageText { .. }) {
+            return self.pointer.drag_scrolled_at.is_some();
+        }
         if self.pointer.drag == Drag::MarkdownBlock {
             return self.markdown_drag_autoscrolling();
         }

@@ -80,7 +80,7 @@ impl Presence {
 pub struct ModuleFx {
     /// 第一帧只记下有哪些，不做动画：启动时这些元素已经存在。
     primed: bool,
-    /// 状态栏右端的终端开关和设置分类栏中的「终端」一项：二者都随终端模块出现、消失。
+    /// 状态栏右端的终端开关和设置分类栏中的「终端」「调试」两项，随终端模块出现、消失。
     pub terminal: Presence,
     /// 状态栏右端连接远端主机的按钮，随远程模块出现、消失。
     pub remote: Presence,
@@ -90,7 +90,7 @@ pub struct ModuleFx {
     pub git_panel: Presence,
     /// 设置分类栏中的「Git」一项，随 Git 模块出现、消失。
     pub git: Presence,
-    /// 设置分类栏中的「语言服务器」一项，随语言服务器模块出现、消失。
+    /// 状态栏右端问题面板的开关，语言服务器可用时出现。
     pub lsp: Presence,
     /// 状态栏的分支名。
     pub branch: Presence,
@@ -133,7 +133,7 @@ impl App {
         let other_terminal = self.other_terminal_button();
         let git_panel = self.git_panel_button();
         let branch = self.git.status.as_ref().is_some_and(|s| s.head.is_some());
-        let preview = self.editor.active().is_some_and(|d| d.can_preview());
+        let preview = self.can_show_preview();
         let browser = self.browser_page().is_some();
         let run_file = self.may_run_active_file();
         let fx = &self.motion.module_fx;

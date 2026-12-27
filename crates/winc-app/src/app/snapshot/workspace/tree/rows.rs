@@ -72,6 +72,27 @@ fn new_entry_row_follows_the_selection_and_reports_errors() {
 }
 
 #[test]
+fn late_file_creation_does_not_submit_a_partial_rename() {
+    let (mut app, root, _) = compact_app("late-file-creation");
+    app.start_new_entry(false);
+    let first = app.panels.name_input.take().unwrap();
+    let path = root.join("new.rs");
+    winc_backend::fs::create_new(&path, &[]).unwrap();
+    app.start_rename(&root.join("src/main"));
+    app.panels
+        .name_input
+        .as_mut()
+        .unwrap()
+        .field
+        .set_text("part");
+
+    app.entry_created(first, "new.rs", Ok((path, None, Default::default())));
+
+    assert!(root.join("src/main").is_dir());
+    assert_eq!(app.panels.name_input.as_ref().unwrap().field.text(), "part");
+}
+
+#[test]
 fn renaming_a_merged_folder_changes_only_that_level() {
     let (mut app, root, row) = compact_app("compact-rename");
     let main = root.join("src/main");
@@ -226,11 +247,23 @@ fn narrow_sidebar_folds_tools_into_more() {
     let menu = app.overlays.context_menu.clone().unwrap();
     assert_eq!(menu.target, MenuTarget::TreeTools);
     let kept = app.hits.tree_tools.len();
-    assert_eq!(menu.entries.len(), TreeTool::ALL.len() - kept);
-    assert_eq!(
-        menu.entries.last(),
-        Some(&MenuEntry::Item(MenuCommand::TreeLocate, true))
-    );
+    let folded: Vec<MenuCommand> = (winc_layout::folded_tools(kept).iter())
+        .map(|&tool| match tool {
+            TreeTool::NewFile => MenuCommand::NewFile,
+            TreeTool::NewFolder => MenuCommand::NewFolder,
+            TreeTool::Refresh => MenuCommand::TreeRefresh,
+            TreeTool::CollapseAll => MenuCommand::TreeCollapseAll,
+            TreeTool::Locate => MenuCommand::TreeLocate,
+        })
+        .collect();
+    let items: Vec<MenuCommand> = (menu.entries.iter())
+        .filter_map(|entry| match *entry {
+            MenuEntry::Item(command, true) => Some(command),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(items, folded);
+    assert_eq!(items.last(), Some(&MenuCommand::TreeLocate));
 
     // 选择「折叠所有目录」的效果与点击工具栏上的对应按钮相同。
     let src = row_of(&app, "src");

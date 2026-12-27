@@ -68,7 +68,7 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
     std::fs::copy(built.join("winc"), contents.join("MacOS/winc")).map_err(io)?;
     std::fs::copy(built.join("winc-pty"), &helper).map_err(io)?;
     // 主程序不链接 Sparkle，运行时从 `Contents/Frameworks` 加载；没有更新配置时也带着。
-    sparkle::embed(&contents)?;
+    sparkle::embed(&contents, &app_arch(&app)?)?;
     let updates = sparkle::UpdateConfig::load();
     // 图标必须在签名之前放进去：签名会封存 Resources 里的全部文件。
     let icon = contents.join("Resources").join(format!("{ICON_NAME}.icns"));
@@ -740,7 +740,11 @@ const SERVICE_TITLE: &str = "Open in Winc";
 
 /// 写入各语言的服务名（`<语言>.lproj/ServicesMenu.strings`），系统按用户的首选语言显示。
 fn write_services_menu(resources: &Path) -> Result<(), String> {
-    for (language, title) in [("en", SERVICE_TITLE), ("zh-Hans", "在 Winc 中打开")] {
+    for (language, title) in [
+        ("en", SERVICE_TITLE),
+        ("zh-Hans", "在 Winc 中打开"),
+        ("zh-Hant", "在 Winc 中開啟"),
+    ] {
         let dir = resources.join(format!("{language}.lproj"));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}：{e}", dir.display()))?;
         let file = dir.join("ServicesMenu.strings");
@@ -966,6 +970,8 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "py",
     "pyi",
     "pyx",
+    "qml",
+    "qmltypes",
     "r",
     "rake",
     "rb",
@@ -1246,8 +1252,16 @@ fn info_plist(
 			</array>
 		</dict>
 	</array>
+	<key>CFBundleAllowMixedLocalizations</key>
+	<false/>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>zh_CN</string>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+		<string>zh-Hant</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>{APP_NAME}</string>
 	<key>CFBundleExecutable</key>

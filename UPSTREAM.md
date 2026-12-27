@@ -77,17 +77,17 @@ cargo xtask test --all
 
 | 位置 | 我们的改动 | 冲突时怎么办 |
 | --- | --- | --- |
-| `crates/winc-app/src/layout.rs` | 三栏布局：左右两栏的矩形、各面板的槽位、右栏分隔条 | 以我们的布局为准，同时保留上游新增的布局字段 |
+| `crates/winc-layout/src/lib.rs`（及 `workspace/sidebar.rs`） | 三栏布局：左右两栏的矩形、各面板的槽位、右栏分隔条 | 以我们的布局为准，同时保留上游新增的布局字段 |
 | `crates/winc-app/src/app/workspace/columns.rs` | 面板属于哪一栏、焦点、右栏开关 | 保留上游新增的字段，其余按我们的模型改 |
 | `crates/winc-app/src/app/workspace/switch.rs`、`workspaces.rs` | 工作区登记表与切换逻辑 | 上游若新增与目录相关的状态，记得一并纳入 `WorkspaceSlot` |
 | `crates/winc-app/src/app/workspace/bar.rs`、`place.rs` | 左栏顶部的工作区标签条 | 上游若改动侧栏头部的位置，两处都要跟着改 |
-| `crates/winc-app/src/app/settings/panels.rs`、`layout/settings/panels.rs` | 「面板」设置页 | 上游若新增设置项或改设置页布局，两边都要对齐 |
+| `crates/winc-app/src/app/settings/panels.rs`、`crates/winc-layout/src/settings/panels.rs` | 「面板」设置页 | 上游若新增设置项或改设置页布局，两边都要对齐 |
 | `crates/winc-app/src/app/git/commit.rs`、`view/git/commit/**` | 提交面板改用自己所在栏的卡片 | 提交视图上游改动频繁，冲突时逐处确认裁剪区域 |
 | `crates/winc-app/src/view/workspace/search.rs`、`search/overflow.rs` | 全局搜索弹窗的绘制（上游的 `view/workspace/panel.rs` 在本仓库改名为 `search.rs`） | 目录改名的同时上游也改了 `panel.rs`，两边都要跟着改 |
 | `crates/winc-app/src/app/workspace/global.rs` | 全局搜索的状态与树形结果的行 | 上游新增的结果树接口（`row_depth`、`parent_row` 等）一并接进来 |
 | `crates/winc-app/src/app/workspace/search_dialog.rs`、`view/workspace/search_dialog.rs` | 上游新增的「在文件中查找的对话框」，本仓库默认不用 | 上游若改动对话框，两边都要保留；本仓库默认仍用全局搜索弹窗 |
 | `crates/winc-app/src/app/input/mouse/target.rs` | 标题栏控件登记为客户区 | 上游若新增顶栏控件，同样要登记，否则在 Windows 上点不动 |
-| `crates/winc-app/src/keymap/action.rs`、`action/list.rs` | 命令清单（本仓库原在 `action/commands.rs`，上游改名为 `action/list.rs`） | 两边都改了命令表，合并后要确认命令没漏、没重 |
+| `crates/winc-keymap/src/action.rs`、`action/list.rs` | 命令清单（本仓库原在 `action/commands.rs`，上游改名为 `action/list.rs`） | 两边都改了命令表，合并后要确认命令没漏、没重；`pinyin.rs` 里补上我们的命令 |
 | `crates/winc-editor/src/lib.rs` | 文档编号改为进程内全局唯一 | 与上游的 `next_id` 冲突时保留全局计数器 |
 | `crates/winc-app/src/updates.rs`、`updates/github.rs` | 自动更新改用 GitHub 的发布 | 上游若改动 appcast 的解析，两边都要保留 |
 | `crates/winc-config/src/config/panels.rs`、`config/fields.rs` | 面板种类与 `panels` 一节的配置 | 上游若新增配置节，追加到 `SECTIONS` 表即可 |
@@ -121,8 +121,10 @@ crates/
   winc-app/src/
     app/workspace/        工作区、左右两栏、工作区切换条
     app/settings/         设置页的操作（含「面板」页）
-    layout/               布局计算（含三栏与面板槽位）
     view/                 绘制（含左右两栏与面板设置页）
+  winc-layout/src/        布局计算（含三栏与面板槽位）
+  winc-keymap/src/        命令与键位
+  winc-theme/src/         主题与界面常量
   winc-config/src/config/ 配置项（含面板种类与 panels 一节）
 UPSTREAM.md               本文件
 CHANGELOG.md              变更记录

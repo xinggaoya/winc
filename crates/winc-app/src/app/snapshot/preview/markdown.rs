@@ -223,3 +223,120 @@ fn code_block_wrap_toggle_persists_state_and_enables_horizontal_scroller() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn source_list_tab_rechecks_fences_after_an_earlier_edit() {
+    use winit::keyboard::{ModifiersState, NamedKey};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list.md");
+    std::fs::write(&path, "1. first\n2. ").unwrap();
+    let mut app = app_with(&path, false);
+    app.focus = Focus::Editor;
+    app.run(Command::DocEnd { extend: false });
+    app.press_editor_key(NamedKey::Tab);
+    assert_eq!(doc_text(&app), "1. first\n   1. ");
+    app.pointer.modifiers = ModifiersState::SHIFT;
+    app.press_editor_key(NamedKey::Tab);
+    assert_eq!(doc_text(&app), "1. first\n2. ");
+
+    app.pointer.modifiers = ModifiersState::empty();
+    app.run(Command::DocStart { extend: false });
+    app.run(Command::Insert("```\n".into()));
+    app.run(Command::DocEnd { extend: false });
+    app.press_editor_key(NamedKey::Tab);
+    assert_eq!(doc_text(&app), "```\n1. first\n2.  ");
+}
+
+#[test]
+fn shifting_a_list_preserves_blank_lines_and_selection_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list.md");
+    let original = "1. A\r\n2. 中文\r\n \t\r\n   - child";
+    std::fs::write(&path, original).unwrap();
+    let mut app = app_with(&path, false);
+    app.focus = Focus::Editor;
+    let selection = Selection::new(11, 9);
+    app.editor.active_mut().unwrap().selection = selection;
+    app.press_editor_key(winit::keyboard::NamedKey::Tab);
+    let shifted = "1. A\r\n   1. 中文\r\n \t\r\n      - child";
+    assert_eq!(doc_text(&app), shifted);
+    app.run(Command::Undo);
+    assert_eq!(doc_text(&app), original);
+    assert_eq!(app.editor.active().unwrap().selection, selection);
+    app.run(Command::Redo);
+    assert_eq!(doc_text(&app), shifted);
+    assert_eq!(
+        app.editor.active().unwrap().selection,
+        Selection::new(14, 12)
+    );
+}
+
+#[test]
+fn pinned_toc_prevents_wide_table_left_bleed() {
+    let md = "---\nname: agent\ndescription: A long YAML front matter value that renders as a wide metadata table at the top of the document.\n---\n\n# Heading 1\n\n## Heading 2\n\n| A | B | C | D | E | F |\n| --- | --- | --- | --- | --- | --- |\n| 1111111111 | 2222222222 | 3333333333 | 4444444444 | 5555555555 | 6666666666 |\n";
+    let (mut app, dir) = live_doc("md-pinned-toc-bleed", md);
+    app.panels.sidebar.visible = false;
+    app.config.markdown_line_numbers = Some(false);
+
+    // 关闭大纲指示条且无行号、块手柄时，宽表格与 YAML 头信息表格可向两侧留白延伸。
+    app.config.markdown_outline = Some(false);
+    app.state.markdown_toc_pinned = false;
+    paint(&mut app);
+    let bleed = app.preview.markdown.layout.as_ref().unwrap().key.bleed;
+    assert!(bleed.0 > 0.0 && bleed.1 > 0.0);
+
+    // 显示大纲指示条（无论是否钉住目录）时，指示条紧贴正文左侧，表格不再向左延伸以免重叠，右侧仍可延伸。
+    app.config.markdown_outline = None;
+    paint(&mut app);
+    let bleed = app.preview.markdown.layout.as_ref().unwrap().key.bleed;
+    assert_eq!(bleed.0, 0.0);
+    assert!(bleed.1 > 0.0);
+
+    app.state.markdown_toc_pinned = true;
+    paint(&mut app);
+    let bleed = app.preview.markdown.layout.as_ref().unwrap().key.bleed;
+    assert_eq!(bleed.0, 0.0);
+    assert!(bleed.1 > 0.0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 宽于预览区域的图：全屏按钮在露出的部分内。全屏查看时按住主修饰键滚动缩放图，不改变字号。
+#[test]
+fn a_wide_diagram_opens_and_zooms_in_the_full_view() {
+    use crate::app::preview::markdown::laid::EXPAND;
+    use winit::event::TouchPhase;
+
+    let row: String = (0..24)
+        .map(|i| format!("  A{i}[Node number {i}] --> A{}\n", i + 1))
+        .collect();
+    let md = format!("# T\n\n```mermaid\nflowchart LR\n{row}```\n");
+    let (mut app, dir) = live_doc("md-wide-diagram", &md);
+    let area = app.preview.markdown.area;
+    let diagram = app.hits.markdown_codes[0];
+    assert!(diagram.right() > area.right());
+    app.pointer.mouse = (area.x + area.w / 2.0, diagram.y + 10.0);
+    paint(&mut app);
+    let button = (app.hits.markdown_links.iter())
+        .find(|(_, url, ..)| url.as_str() == EXPAND)
+        .unwrap()
+        .0;
+    assert!(button.x >= area.x && button.right() <= area.right());
+
+    click(&mut app, (button.x + 14.0, button.y + 14.0));
+    paint(&mut app);
+    let zoom = |app: &App| app.preview.markdown.diagram.as_ref().unwrap().zoom;
+    let (before, size) = (zoom(&app), app.config.markdown_size);
+    app.pointer.mouse = (area.x + area.w / 2.0, area.y + area.h / 2.0);
+    app.pointer.modifiers = if cfg!(target_os = "macos") {
+        ModifiersState::SUPER
+    } else {
+        ModifiersState::CONTROL
+    };
+    app.on_wheel_event(MouseScrollDelta::LineDelta(0.0, 1.0), TouchPhase::Moved);
+    assert_ne!(zoom(&app), before);
+    assert_eq!(app.config.markdown_size, size);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

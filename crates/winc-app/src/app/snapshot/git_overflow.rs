@@ -23,6 +23,7 @@ fn long_change_app(name: &str, flat: bool, dark: bool) -> (App, PathBuf, CommitN
             staged: None,
             unstaged: Some(Change::Modified),
             is_dir: false,
+            is_submodule: false,
         }],
         ..Status::default()
     });

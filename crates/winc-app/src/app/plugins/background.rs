@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use winc_config::Json;
 use winc_config::plugin::{CommandOutput, CommandStdin};
 use winc_editor::shell::{BackgroundExit, Cancel, Kept, PLUGIN_TEXT_LIMIT};
 
@@ -11,6 +12,7 @@ use super::save_commands::SaveRunKey;
 use super::*;
 
 mod open;
+pub(super) use open::remote_contained_with;
 
 /// `output` 为 `notify` 或 `popup` 的命令成功时显示的输出长度上限（4 KiB，与失败时相同）。
 const NOTIFY_TAIL: usize = 4096;
@@ -47,8 +49,15 @@ pub(in crate::app) struct Edit {
     id: DocumentId,
     revision: u64,
     range: Range<usize>,
-    caret: Option<(usize, usize)>,
+    caret: EditCaret,
     trim_break: bool,
+}
+
+/// 命令启动时记录替换后的选区方向，或整篇替换时要恢复的行列。
+enum EditCaret {
+    End,
+    Select { backward: bool },
+    Restore { line: usize, column: usize },
 }
 
 pub(in crate::app) struct BackgroundCommand {
@@ -167,23 +176,34 @@ impl Destination {
                 return Err(reason);
             }
             let (range, caret, trim_break) = match output {
-                CommandOutput::ReplaceSelection => {
+                CommandOutput::ReplaceSelection | CommandOutput::ReplaceSelectionAndKeep => {
                     let range = doc.selection.range();
                     if range.is_empty() {
                         return Err(t!("settings-plugin-command-selection-required"));
                     }
                     let last = doc.text().substring(range.end - 1, range.end);
-                    (range, None, trailing_break(&last).is_none())
+                    let caret = if matches!(output, CommandOutput::ReplaceSelectionAndKeep) {
+                        EditCaret::Select {
+                            backward: doc.selection.head == range.start,
+                        }
+                    } else {
+                        EditCaret::End
+                    };
+                    (range, caret, trailing_break(&last).is_none())
                 }
                 CommandOutput::Insert => {
                     let at = doc.selection.head;
-                    (at..at, None, true)
+                    (at..at, EditCaret::End, true)
                 }
                 _ => {
                     let head = doc.selection.head;
                     let line = doc.text().line_of(head);
                     let column = head - doc.text().line_start(line);
-                    (0..doc.text().end_pos(), Some((line, column)), false)
+                    (
+                        0..doc.text().end_pos(),
+                        EditCaret::Restore { line, column },
+                        false,
+                    )
                 }
             };
             Ok(Self::Edit(Edit {
@@ -219,6 +239,7 @@ impl Destination {
                 }
             }
             CommandOutput::ReplaceSelection
+            | CommandOutput::ReplaceSelectionAndKeep
             | CommandOutput::Insert
             | CommandOutput::ReplaceDocument => {
                 return edit(doc);
@@ -263,27 +284,71 @@ impl Destination {
     }
 }
 
+/// 结构化输入和普通输入共用文本大小限制。路径与 `${file:path}` 一致，在命令所属主机上使用。
 pub(in crate::app) fn command_input(
     stdin: CommandStdin,
     doc: Option<&winc_editor::Document>,
+    file: impl FnOnce() -> Option<String>,
 ) -> Result<Vec<u8>, &'static str> {
     if stdin == CommandStdin::None {
         return Ok(Vec::new());
     }
     let doc = doc.ok_or(t!("settings-plugin-command-document-required"))?;
-    let range = if stdin == CommandStdin::Selection {
-        let range = doc.selection.range();
-        if range.is_empty() {
-            return Err(t!("settings-plugin-command-selection-required"));
-        }
-        range
+    let limit = t!("settings-plugin-command-input-too-large");
+    let (kind, range, language, text) = if stdin == CommandStdin::CodeBlockJson {
+        let rope = doc
+            .text()
+            .rope()
+            .filter(|r| r.len_bytes() <= PLUGIN_TEXT_LIMIT)
+            .ok_or(limit)?;
+        let source = std::borrow::Cow::<str>::from(rope.slice(..));
+        let at = rope.char_to_byte(doc.selection.head.min(rope.len_chars()));
+        let block = winc_preview::markdown::syntax::fenced_code_at(&source, at)
+            .ok_or(t!("settings-plugin-command-code-block-required"))?;
+        let range = rope.byte_to_char(block.range.start)..rope.byte_to_char(block.range.end);
+        let language = block
+            .language
+            .map(|name| winc_syntax::fence(&name).map_or(name, |lang| lang.id.to_owned()));
+        ("codeBlock", range, language, block.text)
     } else {
-        0..doc.text().end_pos()
+        let range = if stdin.needs_selection() {
+            let range = doc.selection.range();
+            if range.is_empty() || range.end > doc.text().end_pos() {
+                return Err(t!("settings-plugin-command-selection-required"));
+            }
+            range
+        } else {
+            0..doc.text().end_pos()
+        };
+        let text = doc
+            .text()
+            .text_range(range.start, range.end, PLUGIN_TEXT_LIMIT as u64)
+            .ok_or(limit)?;
+        if stdin != CommandStdin::SelectionJson {
+            return Ok(text.into_bytes());
+        }
+        (
+            "selection",
+            range,
+            Some(doc.highlighter.language().id.to_owned()),
+            text,
+        )
     };
-    doc.text()
-        .text_range(range.start, range.end, PLUGIN_TEXT_LIMIT as u64)
-        .map(String::into_bytes)
-        .ok_or(t!("settings-plugin-command-input-too-large"))
+    let range = Json::object([
+        ("start", code::point(doc.text(), range.start)),
+        ("end", code::point(doc.text(), range.end)),
+    ]);
+    let input = Json::object([
+        ("kind", Json::String(kind.to_owned())),
+        ("file", file().map_or(Json::Null, Json::String)),
+        ("language", language.map_or(Json::Null, Json::String)),
+        ("range", range),
+        ("text", Json::String(text)),
+    ])
+    .compact();
+    (input.len() <= PLUGIN_TEXT_LIMIT)
+        .then(|| input.into_bytes())
+        .ok_or(limit)
 }
 
 impl BackgroundCommand {
@@ -302,9 +367,13 @@ impl BackgroundCommand {
             found.mask(&self.mask);
             found
         });
-        // 失败说明的第一行是未翻译的结束方式，其后是输出的最后 4 KiB，只取其中最后几行。
-        let mut failure = (output.failure.as_deref()).map(|text| {
-            let tail = text.split_once('\n').map_or("", |(_, tail)| tail);
+        // 失败说明的第一行是未翻译的结束方式，其后是输出的最后 4 KiB；先遮盖截断末尾再取最后几行。
+        let failure = (output.failure.as_deref()).map(|text| {
+            let mut tail = text
+                .split_once('\n')
+                .map_or("", |(_, tail)| tail)
+                .to_owned();
+            super::secrets::mask(&mut tail, &self.mask, true);
             let lines: Vec<&str> = (tail.lines().rev())
                 .filter(|line| !line.trim().is_empty())
                 .take(FAILURE_LINES)
@@ -312,9 +381,6 @@ impl BackgroundCommand {
             let lines: Vec<&str> = lines.into_iter().rev().collect();
             lines.join("\n")
         });
-        if let Some(text) = &mut failure {
-            super::secrets::mask(text, &self.mask, true);
-        }
         let effect = if failure.is_none() {
             (self.destination).finish(output.stdout, output.cut, &self.mask)
         } else {
@@ -353,20 +419,24 @@ fn replace_text(
     doc: &mut winc_editor::Document,
     range: Range<usize>,
     text: String,
-    caret: Option<(usize, usize)>,
+    caret: EditCaret,
 ) -> bool {
-    let after = if let Some((line, column)) = caret {
-        let next = ropey::Rope::from_str(&text);
-        Selection::point(next.line_col_to_pos(line.min(next.line_count() - 1), column))
-    } else {
-        Selection::point(range.start + text.chars().count())
+    let end = || range.start + text.chars().count();
+    let after = match caret {
+        EditCaret::End => Selection::point(end()),
+        EditCaret::Select { backward: false } => Selection::new(range.start, end()),
+        EditCaret::Select { backward: true } => Selection::new(end(), range.start),
+        EditCaret::Restore { line, column } => {
+            let next = ropey::Rope::from_str(&text);
+            Selection::point(next.line_col_to_pos(line.min(next.line_count() - 1), column))
+        }
     };
     doc.replace_text_range(range, text, after)
 }
 
 impl App {
     pub(in crate::app) fn finish_background_plugin_command(&mut self, done: PluginCommandFinished) {
-        let running = self.plugin_command_runs.running.finish(done.run);
+        let running = self.plugin_runtime.command_runs.running.finish(done.run);
         let (text, dropped) = match running.and_then(|running| running.live.take(true)) {
             Some((rest, dropped)) => (format!("{rest}\n{}", done.end), dropped),
             None => (done.end, false),
@@ -452,7 +522,8 @@ impl App {
                 if edit.trim_break {
                     trim_single_break(&mut text);
                 }
-                if !replace_text(doc, edit.range, text, edit.caret) {
+                let text = winc_editor::normalize_newlines(&text, doc.line_ending.as_str());
+                if !replace_text(doc, edit.range, text.into_owned(), edit.caret) {
                     self.notify(
                         NoticeKind::Error,
                         t!("settings-plugin-command-output-edit-failed"),

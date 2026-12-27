@@ -1,13 +1,18 @@
-//! 路径所在的主机：本机、Windows 上的某个 WSL 发行版，或经 SSH 连接的远端主机。
+//! 路径所在的主机：本机，或经 `winc-server` 连接的远端主机（SSH、Docker、WSL）。
 //!
 //! 在路径所在的主机上运行的程序（`git` 等）使用该主机上的路径写法，输出的也是该主机上的路径。
-//! 本模块在两种写法之间换算，调用方不区分主机的种类。WSL 的换算见 [`crate::wsl`]，远端主机
-//! 的换算见 `winc_backend`。
+//! 本模块在两种写法之间换算，调用方不区分主机的种类；远端主机的换算见 `winc_backend`。
 
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 mod tests;
+
+/// 两个路径是否位于同一系统（都在本机，或都在同一个远端目标上）。
+#[must_use]
+pub fn same_host(a: &Path, b: &Path) -> bool {
+    winc_backend::locate(a).map(|at| at.target) == winc_backend::locate(b).map(|at| at.target)
+}
 
 /// 把在 `root` 所在主机上运行的程序输出的路径 `text` 转换为本程序使用的路径。
 ///
@@ -23,7 +28,12 @@ pub fn resolve(root: &Path, text: &str) -> PathBuf {
             return winc_backend::virtual_path(&remote.target, &wire);
         }
     }
-    crate::wsl::resolve(root, text)
+    let path = Path::new(text);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    }
 }
 
 /// 返回把 `path` 传给在 `root` 所在主机上运行的程序时使用的写法。
@@ -38,7 +48,7 @@ pub fn arg(root: &Path, path: &Path) -> String {
                 .flatten();
             windows.unwrap_or_else(|| String::from_utf8_lossy(&remote.path).into_owned())
         }
-        _ => crate::wsl::git_arg(root, path),
+        _ => path.to_string_lossy().into_owned(),
     }
 }
 
@@ -76,7 +86,7 @@ fn on_windows(remote: &winc_backend::Location) -> bool {
     winc_backend::remote::host(&remote.target).is_some_and(winc_backend::remote::Host::is_windows)
 }
 
-/// 路径所在的主机：Windows 上的某个 WSL 发行版，或经 SSH 连接的远端主机。
+/// 路径所在的主机：经 `winc-server` 连接的 SSH 主机、Docker 容器或 WSL 发行版。
 ///
 /// 本机上的路径不在任何主机上（[`host`] 返回 `None`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +96,15 @@ pub enum Host {
         /// 发行版名称。
         distro: String,
         /// 目录是不是发行版里的根目录。
+        root: bool,
+    },
+    /// Docker 容器（本机上的容器，或经 SSH 连接的远端主机上的容器）。
+    Docker {
+        /// 容器名或 ID。
+        container: String,
+        /// 容器所在的 SSH 主机；本机容器为 `None`。
+        host: Option<String>,
+        /// 目录是不是容器里的根目录。
         root: bool,
     },
     /// 经 SSH 连接的远端主机。
@@ -98,18 +117,25 @@ pub enum Host {
 }
 
 impl Host {
-    /// 位置的写法：`WSL: Ubuntu` / `SSH: example.com`。
+    /// 位置的写法：`WSL: Ubuntu` / `Docker: web` / `SSH: example.com`。
     pub fn full(&self) -> String {
         match self {
             Host::Wsl { distro, .. } => format!("WSL: {distro}"),
+            Host::Docker {
+                container, host, ..
+            } => match host {
+                Some(host) => format!("Docker: {container}@{host}"),
+                None => format!("Docker: {container}"),
+            },
             Host::Ssh { target, .. } => format!("SSH: {target}"),
         }
     }
 
-    /// 位置的简短名字：发行版名或主机名。
+    /// 位置的简短名字：发行版名、容器名或主机名。
     pub fn short(&self) -> &str {
         match self {
             Host::Wsl { distro, .. } => distro,
+            Host::Docker { container, .. } => container,
             Host::Ssh { target, .. } => target,
         }
     }
@@ -117,20 +143,35 @@ impl Host {
     /// 目录是不是所在系统的根目录。
     pub fn is_root(&self) -> bool {
         match self {
-            Host::Wsl { root, .. } | Host::Ssh { root, .. } => *root,
+            Host::Wsl { root, .. } | Host::Docker { root, .. } | Host::Ssh { root, .. } => *root,
         }
     }
 }
 
 /// 返回 `path` 所在的主机；本机上的路径返回 `None`。
 ///
-/// 发行版中的路径只在 Windows 上存在：其他平台上 `\\wsl.localhost\…` 不是发行版中的路径。
+/// 远端路径经 `winc-server` 连接（虚拟路径）的写法；WSL 发行版中的 `\\wsl.localhost\…`
+/// 只在 Windows 上表示发行版中的路径。
 #[must_use]
 pub fn host(path: &Path) -> Option<Host> {
     if let Some(at) = winc_backend::locate(path) {
+        let root = at.path == b"/";
+        if let Some(distro) = at.target.distro() {
+            return Some(Host::Wsl {
+                distro: distro.to_owned(),
+                root,
+            });
+        }
+        if let Some((container, host)) = at.target.container() {
+            return Some(Host::Docker {
+                container: container.to_owned(),
+                host: host.map(|host| host.as_str().to_owned()),
+                root,
+            });
+        }
         return Some(Host::Ssh {
             target: at.target.as_str().to_owned(),
-            root: at.path == b"/",
+            root,
         });
     }
     crate::wsl::locate_here(path).map(|place| Host::Wsl {

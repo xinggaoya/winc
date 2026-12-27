@@ -53,8 +53,8 @@ pub(in crate::view) fn draw_search_dialog(app: &mut App, frame: &mut Frame<'_>) 
         let mut query = std::mem::take(&mut app.panels.global.query);
         let mut replace = std::mem::take(&mut app.panels.global.replace);
         let wraps = (
-            wrap_area_field(app, frame, width, &mut query, query_focused),
-            wrap_area_field(app, frame, width, &mut replace, replace_focused),
+            wrap_ui_area(app, frame, width, &mut query, query_focused),
+            wrap_ui_area(app, frame, width, &mut replace, replace_focused),
         );
         app.panels.global.query = query;
         app.panels.global.replace = replace;
@@ -202,9 +202,13 @@ fn draw_panel_inputs(
             frame,
             area,
             query,
-            query_wrap,
-            t!("workspace-search-placeholder"),
+            &query_wrap,
             focused,
+            (
+                Font::ui(app.fonts.ui),
+                t!("workspace-search-placeholder"),
+                None,
+            ),
         )
     });
 
@@ -253,9 +257,13 @@ fn draw_panel_inputs(
                         frame,
                         area,
                         replace,
-                        replace_wrap,
-                        t!("workspace-search-replace-placeholder"),
+                        &replace_wrap,
                         focused,
+                        (
+                            Font::ui(app.fonts.ui),
+                            t!("workspace-search-replace-placeholder"),
+                            None,
+                        ),
                     )
                 });
 
@@ -653,7 +661,7 @@ fn draw_file_row(
     let Some(text) = file_text(app, f) else {
         return;
     };
-    draw_file_icon(frame, p, (row.x + PANEL_LEFT, cy), text.name, clip);
+    draw_file_icon(frame, app, (row.x + PANEL_LEFT, cy), text.name, clip);
     let x = row.x + PANEL_TEXT;
 
     // 右端的匹配数绘制为与按钮同高的胶囊；文字的右边界按胶囊计算，悬停时保持不变。

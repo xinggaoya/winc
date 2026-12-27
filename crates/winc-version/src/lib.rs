@@ -9,4 +9,4 @@ pub const VERSION: &str = include_str!("../../../VERSION").trim_ascii();
 
 /// 本仓库同步到的上游版本：插件清单中的 `winc` 兼容范围与插件脚手架按它判断（本仓库的发布
 /// 版本号见 [`VERSION`]，两者分开计数）。同步上游后随上游版本更新。
-pub const UPSTREAM_VERSION: &str = "0.3.601";
+pub const UPSTREAM_VERSION: &str = "0.4.0";
