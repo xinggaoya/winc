@@ -25,10 +25,11 @@ fn compute(
         0.0,
         gutter_width,
         status_height,
+        0.0,
     )
 }
 
-/// 同 [`compute`]，另外给出全局搜索卡片的高度（0 为没有卡片）。
+/// 同 [`compute`]，另外给出全局搜索卡片的高度（0 为没有卡片）和左端窗口按钮的右端位置。
 #[allow(clippy::too_many_arguments)]
 fn compute_with(
     width: f32,
@@ -40,6 +41,7 @@ fn compute_with(
     search_height: f32,
     gutter_width: f32,
     status_height: f32,
+    left_end: f32,
 ) -> Layout {
     Layout::compute(
         width,
@@ -55,7 +57,7 @@ fn compute_with(
         search_height,
         gutter_width,
         status_height,
-        (0.0, 0),
+        (left_end, 0),
     )
 }
 
@@ -104,6 +106,7 @@ fn the_search_card_sits_at_the_top_of_the_editor() {
         320.0,
         40.0,
         STATUS_HEIGHT,
+        0.0,
     );
     let card = layout.search_card;
     assert_eq!(card.y, layout.editor.y + 8.0);
@@ -294,15 +297,17 @@ fn the_sidebar_toggle_stays_next_to_the_traffic_lights() {
     // 侧栏展开、收起、动画途中，开关都在同一个位置：图标可见的左边缘与红绿灯右端相隔
     // `LEFT_BUTTONS_GAP`；macOS 26 的红绿灯右端是 80。
     let layouts = [1.0, 0.5, 0.1, 0.0].map(|shown| {
-        compute(
+        compute_with(
             1000.0,
             600.0,
             260.0,
             shown,
             (0.0, 0.0),
             0,
+            0.0,
             40.0,
             STATUS_HEIGHT,
+            TRAFFIC_LIGHTS_END,
         )
     });
     for l in &layouts {
