@@ -29,7 +29,7 @@ pub(crate) fn remote_folder_name(root: &Path) -> Option<String> {
     )
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+#[allow(dead_code)]
 /// 远端目录在侧栏项目名后的简短类型标记（`[SSH]`、`[WSL]`、`[Docker]`）；本机路径返回 `None`。
 pub(crate) fn remote_kind_tag(root: &Path) -> Option<&'static str> {
     let target = winc_backend::locate(root)?.target;
@@ -174,7 +174,7 @@ impl App {
         winc_editor::host::arg(root, path)
     }
 
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[allow(dead_code)]
     /// 上下文栏上的项目名：打开的目录就是附属工作树时写它所属的仓库，同一个仓库的工作树之间切换时
     /// 不变。打开的目录里有多个仓库时项目就是这个目录。远端目录只写纯目录名（完整主机名已在状态栏
     /// 左侧胶囊和窗口标题中展示），避免截断并挤占文件树工具栏。没有打开目录时为 `None`。

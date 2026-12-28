@@ -10,8 +10,6 @@ pub(super) use launch::{
     posix_dir, remote_command_launch,
 };
 use launch::{apply_agent, apply_docker, helper_path, integration_dir, local_cwd};
-#[cfg(all(test, unix))]
-use launch::{remote_launch, windows_launch};
 pub(in crate::app) use launch::{reported_path, terminal_path};
 
 use super::*;

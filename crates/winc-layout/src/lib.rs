@@ -67,11 +67,11 @@ pub struct Layout {
     pub sidebar: Rect,
     /// 右栏卡片（Git 等面板），与左栏对称：收起时伸到窗口外。
     pub right: Rect,
-    /// 左栏里的各个面板，从上到下；前 [`left_count`] 项有效。
+    /// 左栏里的各个面板，从上到下；前 [`Layout::left_count`] 项有效。
     pub left_panels: [PanelSlot; MAX_PANELS],
     /// 左栏里的面板数。
     pub left_count: usize,
-    /// 右栏里的各个面板，从上到下；前 [`right_count`] 项有效。
+    /// 右栏里的各个面板，从上到下；前 [`Layout::right_count`] 项有效。
     pub right_panels: [PanelSlot; MAX_PANELS],
     /// 右栏里的面板数。
     pub right_count: usize,

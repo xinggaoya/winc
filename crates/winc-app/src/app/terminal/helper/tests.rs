@@ -1,6 +1,6 @@
 //! 辅助进程交互的测试：接上假的辅助进程、读回发出去的消息。
 
-use super::start::{remote_launch, windows_launch};
+use super::launch::{remote_launch, windows_launch};
 use super::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU16, Ordering};
