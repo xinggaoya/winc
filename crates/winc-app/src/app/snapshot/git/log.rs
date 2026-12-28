@@ -553,6 +553,8 @@ fn log_left_rail_locates_head_and_folds_branch_tree() {
     let Some((mut app, root)) = history_app("git-log-left-rail", 5, false) else {
         return;
     };
+    // 日志左侧还有分支面板，本仓库的左右两栏各占去一截：窗口宽一些才放得下。
+    widen(&mut app);
     git_in(&root, &["branch", "feat/nested-demo", "HEAD"]);
     app.git_refresh();
     assert!(show_all_log(&mut app));
